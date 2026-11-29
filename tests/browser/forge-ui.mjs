@@ -121,6 +121,12 @@ async function focusIs(locator, reason) {
   }, reason);
 }
 
+async function waitForPanelAnimation(panel) {
+  // Include the backdrop and wait until finite effects detach. WebKit can report them finished while still applying them.
+  await panel.page().waitForFunction((element) => !element.getAnimations({ subtree: true })
+    .some((animation) => Number.isFinite(animation.effect?.getComputedTiming().endTime)), await panel.elementHandle());
+}
+
 async function assertAxe(page, state, setup = false) {
   if (!axePath) return;
   if (setup) await page.addScriptTag({ path: axePath });
@@ -172,7 +178,10 @@ async function checkDialog(page, audit) {
     await page.keyboard.press(step < 6 ? "Tab" : "Shift+Tab");
     assert.ok(await dialog.evaluate((element) => element.contains(document.activeElement)), "Tab must stay inside the modal");
   }
-  if (audit) await assertAxe(page, "Dark modal");
+  if (audit) {
+    await waitForPanelAnimation(dialog);
+    await assertAxe(page, "Dark modal");
+  }
 
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
@@ -472,8 +481,7 @@ async function checkGallery(page, target, audit) {
   await opener.click();
   const drawer = page.getByRole("dialog", { name: "Gateway" });
   await drawer.waitFor();
-  // WebKit may still apply an animation's transform after it reports a finished state.
-  await page.waitForFunction((panel) => panel.getAnimations().length === 0, await drawer.elementHandle());
+  await waitForPanelAnimation(drawer);
   const edge = await drawer.evaluate((element) => window.innerWidth - element.getBoundingClientRect().right);
   assert.ok(Math.abs(edge) <= 1, `the drawer sits on the right edge (off by ${edge}px)`);
   if (audit) await assertAxe(page, "Drawer");
@@ -511,9 +519,10 @@ async function checkGallery(page, target, audit) {
   await focusIs(search, "the palette's search field");
   const options = page.getByRole("listbox", { name: "Command palette" }).getByRole("option");
   assert.equal(await options.count(), 6);
-  // Let the open animation finish: mid-fade colors are not the real ones.
-  await delay(250);
-  if (audit) await assertAxe(page, "Command palette");
+  if (audit) {
+    await waitForPanelAnimation(page.getByRole("dialog", { name: "Command palette" }));
+    await assertAxe(page, "Command palette");
+  }
   await page.keyboard.type("guide");
   assert.equal(await options.count(), 1, "typing filters the commands");
   assert.equal(await options.first().textContent(), "Component guide");
