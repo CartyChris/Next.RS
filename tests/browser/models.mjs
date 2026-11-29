@@ -91,7 +91,7 @@ async function ready(page, url) {
   await page.locator('#model-status[data-state="ready"]').waitFor({ timeout: 30_000 });
   await page.waitForFunction(() => {
     const canvas = document.querySelector("#model-canvas");
-    return canvas?.dataset.wasm === "rust" && canvas.dataset.meshValid === "true" && Number(canvas.dataset.frames) >= 2;
+    return canvas?.dataset.wasm === "rust" && canvas.dataset.meshValid === "true" && Number(canvas.dataset.frames) >= 1;
   });
   const dimensions = await page.locator("#model-canvas").evaluate((canvas) => ({
     width: canvas.width, height: canvas.height, cssWidth: canvas.clientWidth, cssHeight: canvas.clientHeight,
@@ -110,6 +110,15 @@ async function pause(page) {
   if (await button.getAttribute("aria-pressed") !== "true") await button.click();
   assert.equal(await button.getAttribute("aria-pressed"), "true");
   await delay(150); // Let camera damping settle before comparing geometry.
+}
+
+async function pausedFrameCount(page) {
+  const canvas = page.locator("#model-canvas");
+  const before = Number(await canvas.getAttribute("data-frames"));
+  await delay(300);
+  const after = Number(await canvas.getAttribute("data-frames"));
+  assert.equal(after, before, "a settled paused preview submits zero frames over 300 ms");
+  return after;
 }
 
 async function canvasImage(page, filename) {
@@ -197,7 +206,10 @@ function inspectGlb(bytes) {
   const indexBytes = indices.componentType === 5123 ? 2 : 4;
   const readIndex = indexBytes === 2 ? Buffer.prototype.readUInt16LE : Buffer.prototype.readUInt32LE;
   assert.ok(values(indices, 1, indexBytes, readIndex).every(([index]) => index < positions.count), "indices reference existing vertices");
-  return { vertices: positions.count, triangles: indices.count / 3, geometryHash: createHash("sha256").update(JSON.stringify(points)).digest("hex") };
+  return {
+    vertices: positions.count, triangles: indices.count / 3, indexComponentType: indices.componentType,
+    glbBytes: bytes.length, geometryHash: createHash("sha256").update(JSON.stringify(points)).digest("hex"),
+  };
 }
 
 async function exportedModel(page, name) {
@@ -405,9 +417,11 @@ async function hostedModel() {
 }
 
 async function desktopModel(url) {
-  return withPage({}, async ({ page, errors, requests }) => {
+  return withPage({ reducedMotion: "reduce" }, async ({ page, errors, requests }) => {
     const dimensions = await ready(page, url);
-    await pause(page);
+    assert.equal(await page.locator("#model-pause").getAttribute("aria-pressed"), "true");
+    await delay(150);
+    const idleFrames = await pausedFrameCount(page);
     const initial = await canvasImage(page, "desktop-torus.png");
     const box = await page.locator("#model-canvas").boundingBox();
     const x = box.x + box.width * 0.5, y = box.y + box.height * 0.5;
@@ -423,6 +437,7 @@ async function desktopModel(url) {
     for (const kind of ["sphere", "torus", "rock", "terrain"]) {
       await generate(page, kind, 17);
       geometries[kind] = await exportedModel(page, `${kind}.glb`);
+      assert.equal(geometries[kind].indexComponentType, 5123, "the generated shapes export compact 16-bit indices");
       images[kind] = await canvasImage(page, `shape-${kind}.png`);
     }
     assert.equal(new Set(Object.values(images).map((image) => image.hash)).size, 4, "the four models have distinct pixels");
@@ -456,9 +471,15 @@ async function desktopModel(url) {
     assert.notEqual(solid.hash, wireframe.hash, "wireframe changes the rendered surface");
     const visibility = await lifecycleCheck(page, "#model-canvas");
     assert.equal(visibility.whileHidden, visibility.before); assert.ok(visibility.resumed > visibility.whileHidden);
+    await delay(150);
+    const resizedFrames = await pausedFrameCount(page);
     await page.setViewportSize({ width: 760, height: 650 });
     await page.waitForFunction((old) => document.querySelector("#model-canvas").clientWidth !== old, dimensions.cssWidth);
+    await page.waitForFunction((old) => Number(document.querySelector("#model-canvas").dataset.frames) > old, resizedFrames);
     assert.ok(await page.locator("#model-canvas").evaluate((canvas) => canvas.width >= canvas.clientWidth * 0.7 && canvas.height > 0));
+    await page.locator("#model-pause").click();
+    const resumedFrames = Number(await page.locator("#model-canvas").getAttribute("data-frames"));
+    await page.waitForFunction((old) => Number(document.querySelector("#model-canvas").dataset.frames) >= old + 3, resumedFrames);
     assert.deepEqual(errors, [], "normal model editing must not emit runtime errors");
     // Navigate in the same event turn as GLB export. The old view must dispose
     // safely while the replacement view starts normally.
@@ -469,7 +490,7 @@ async function desktopModel(url) {
     await page.locator('#model-status[data-state="ready"]').waitFor();
     assert.deepEqual(errors, [], "navigation during export must not emit uncaught errors");
     assert.deepEqual(requests, [], "offline HTML must make zero HTTP requests");
-    return { dimensions, initial, terrain, images, geometries, visibility, networkRequests: requests.length };
+    return { dimensions, initial, terrain, images, geometries, visibility, idleFrames, networkRequests: requests.length };
   });
 }
 
@@ -585,9 +606,14 @@ async function failedInitialization(html, target) {
 }
 
 async function importPythonMesh(url, backend) {
-  const filename = "pawn.mesh.json";
+  const filename = "knob.mesh.json";
+  const recipe = join(scratch, "knob.lathe.json");
   const path = join(scratch, filename);
-  execFileSync("python3", [join(example, "tools/mesh.py"), "pawn", "--segments", "32", "-o", path]);
+  await writeFile(recipe, JSON.stringify({
+    version: 1,
+    profile: [[0, 0], [0.22, 0], [0.25, 0.04], [0.25, 0.1], [0.2, 0.14], [0.1, 0.18], [0, 0.2]],
+  }));
+  execFileSync("python3", [join(example, "tools/mesh.py"), "lathe", recipe, "--segments", "16", "-o", path]);
   const json = JSON.parse(await readFile(path, "utf8"));
   return withPage({}, async ({ page, errors, requests }) => {
     await ready(page, url);
@@ -595,7 +621,7 @@ async function importPythonMesh(url, backend) {
     const input = page.locator("#model-import");
     await input.setInputFiles(path);
     await page.waitForFunction((name) => document.querySelector("#model-status").textContent.includes(name), filename);
-    const imported = await exportedModel(page, `python-pawn-${backend}.glb`);
+    const imported = await exportedModel(page, `python-knob-${backend}.glb`);
     assert.equal(imported.vertices, json.positions.length / 3);
     assert.equal(imported.triangles, json.indices.length / 3);
     const positions = [];
@@ -604,27 +630,28 @@ async function importPythonMesh(url, backend) {
     }
     assert.equal(imported.geometryHash, createHash("sha256").update(JSON.stringify(positions)).digest("hex"),
       "round-trip GLB contains the Python producer's exact float32 positions");
-    const pixels = await canvasImage(page, `python-pawn-${backend}.png`);
+    const pixels = await canvasImage(page, `python-knob-${backend}.png`);
+    const idleFrames = await pausedFrameCount(page);
     const revision = await page.locator("#model-canvas").getAttribute("data-model-revision");
     await input.setInputFiles({ name: "bad.mesh.json", mimeType: "application/json", buffer: Buffer.from('{"version":1,"positions":[0]}') });
     await page.getByText(/^Import failed\./).waitFor();
     assert.equal(await page.locator("#model-canvas").getAttribute("data-model-revision"), revision, "invalid import preserves the mesh");
-    assert.equal((await exportedModel(page, `python-pawn-after-error-${backend}.glb`)).geometryHash, imported.geometryHash);
+    assert.equal((await exportedModel(page, `python-knob-after-error-${backend}.glb`)).geometryHash, imported.geometryHash);
     if (template === "models-mixed" && backend === "rust") {
       const oldContext = await page.locator("#model-canvas").evaluateHandle((canvas) => canvas.getContext("webgl2"));
       await page.locator("#model-engine").selectOption("three");
       await page.locator('#model-canvas:is([data-renderer="webgl"], [data-renderer="webgpu"])[data-mesh-valid="true"]').waitFor();
       assert.ok(await oldContext.evaluate((gl) => gl.isContextLost()), "switch releases the Rust canvas context");
       await oldContext.dispose();
-      assert.equal((await exportedModel(page, "python-pawn-switched.glb")).geometryHash, imported.geometryHash);
+      assert.equal((await exportedModel(page, "python-knob-switched.glb")).geometryHash, imported.geometryHash);
       assert.equal(await page.locator("#model-pause").getAttribute("aria-pressed"), "true");
       await page.locator("#model-engine").selectOption("rust");
       await page.locator('#model-canvas[data-renderer="rust-webgl2"][data-mesh-valid="true"]').waitFor();
-      assert.equal((await exportedModel(page, "python-pawn-switched-back.glb")).geometryHash, imported.geometryHash);
+      assert.equal((await exportedModel(page, "python-knob-switched-back.glb")).geometryHash, imported.geometryHash);
     }
     await generate(page, "rock", 19);
     assert.deepEqual(errors, []); assert.deepEqual(requests, []);
-    return { imported, pixels, networkRequests: requests.length };
+    return { imported, pixels, idleFrames, networkRequests: requests.length };
   });
 }
 

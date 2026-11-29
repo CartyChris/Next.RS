@@ -78,7 +78,7 @@ cargo install --git https://github.com/CartyChris/Next.RS
 ```
 
 ```bash
-forge new my-app --template starter   # or: react, jsx, vanilla, three, models, models-rust, models-mixed, ai, pixel, arena
+forge new my-app --template starter   # forge new --help lists all templates
 ```
 
 ```bash
@@ -86,6 +86,22 @@ cd my-app && npm install && forge dev
 ```
 
 `forge dev` rebuilds on save (the React example: ~0.2 s including restarting the JS workers) and reloads the browser. Build and security errors appear as an in-browser overlay.
+
+## Build a single-file app with a small local model
+
+```sh
+forge new catalog --template pocket
+cd catalog
+# Edit app/catalog.json. The template supplies the UI, search and filters.
+forge test
+forge build --target single-html
+```
+
+Open `dist/index.html` offline. No npm install or model API key is needed.
+For a native app with a Rust backend, start with `forge new notes --template native`.
+Both the CLI and MCP expose short [workflows](docs/WORKFLOWS.md) for these
+templates, full-stack web apps and procedural assets. Use
+`forge docs --read workflows --section "Pocket catalog"` to give a model one task.
 
 ## Rust-generated 3D models in one HTML file
 
@@ -117,7 +133,7 @@ and [Model Lab](examples/model-lab).
 
 ## An interface kit in the binary
 
-`import { … } from "forge:ui"` gives an app 59 typed, accessible React components with nothing to install: layout, forms, dialogs, menus, a sortable table, toasts, a command palette, an app shell, and HUD parts for games. `forge new my-app --template starter` begins here:
+`import { … } from "forge:ui"` gives an app typed React components with nothing to install: layout, forms, search fields, dialogs, menus, a sortable table, toasts, a command palette, an app shell, and HUD parts for games. `forge new my-app --template starter` begins here:
 
 ![The starter template: a sidebar, three summary cards, a filter field and a sortable table of projects with status badges](docs/images/starter.jpg)
 

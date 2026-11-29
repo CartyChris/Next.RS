@@ -262,6 +262,26 @@ textarea.forge-ui-control { min-height: 5.5rem; resize: vertical; }
 .forge-ui-control::placeholder { color: var(--forge-ui-muted); opacity: 1; }
 .forge-ui-control[aria-invalid="true"] { border-color: var(--forge-ui-danger-text); }
 
+.forge-ui-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+}
+.forge-ui-search > * { grid-area: 1 / 1; }
+.forge-ui-search > .forge-ui-control {
+  min-inline-size: 0;
+  padding-inline: calc(var(--forge-ui-space-3) * 2 + 1rem) calc(var(--forge-ui-control-size) + var(--forge-ui-space-1));
+}
+.forge-ui-search > .forge-ui-control::-webkit-search-cancel-button { appearance: none; }
+.forge-ui-search-icon {
+  justify-self: start;
+  margin-inline-start: var(--forge-ui-space-3);
+  color: var(--forge-ui-muted);
+  pointer-events: none;
+}
+.forge-ui-search-clear { justify-self: end; }
+.forge-ui-search-clear:focus-visible { outline-offset: -3px; }
+
 .forge-ui-field[data-checkbox] {
   grid-template-columns: auto minmax(0, 1fr);
   align-items: start;

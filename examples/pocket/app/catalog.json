@@ -1,0 +1,41 @@
+{
+  "title": "Form & Field",
+  "records": [
+    {
+      "name": "Halo Orb",
+      "category": "Props",
+      "description": "A glazed ceramic sphere with a wide equatorial collar. A centerpiece for laboratory and observatory sets.",
+      "shape": "orb"
+    },
+    {
+      "name": "Basalt Column",
+      "category": "Architecture",
+      "description": "A narrow pillar with a dark aggregate core and shallow horizontal seams. Designed to repeat at regular intervals.",
+      "shape": "column"
+    },
+    {
+      "name": "Folded Prism",
+      "category": "Props",
+      "description": "Three folded brass planes meet at a single peak. The muted finish catches light along the edges.",
+      "shape": "prism"
+    },
+    {
+      "name": "Ribbed Vessel",
+      "category": "Props",
+      "description": "A round clay vessel with a tight neck and evenly spaced flutes. The silhouette reads clearly at a distance.",
+      "shape": "vessel"
+    },
+    {
+      "name": "Ridge Tile",
+      "category": "Materials",
+      "description": "A square slate module with offset channels. Rotate neighboring tiles to vary the direction of the ridges.",
+      "shape": "tile"
+    },
+    {
+      "name": "Loop Study",
+      "category": "Architecture",
+      "description": "A single stone loop with a broad opening and a flat base. Sized for garden courtyards and small plazas.",
+      "shape": "loop"
+    }
+  ]
+}

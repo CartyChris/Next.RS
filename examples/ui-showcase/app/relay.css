@@ -635,3 +635,4 @@ body {
 
 /* The playground is a nested Theme: give it room so glass and dark looks read as a surface. */
 .relay-playground { padding-block: 1.5rem 2.5rem; margin-block: -1.5rem -2.5rem; }
+.relay-service-filter { max-inline-size: 24rem; }

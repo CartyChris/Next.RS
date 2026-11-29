@@ -65,7 +65,7 @@ jobs:
         with:
           node-version: 22
       - name: Install example dependencies
-        run: for e in react jsx three-game ai-chat arena pixel starter; do (cd examples/$e && npm ci --no-audit --no-fund); done
+        run: for e in react jsx three-game ai-chat arena pixel starter native; do (cd examples/$e && npm ci --no-audit --no-fund); done
       - run: cargo test --locked --features e2e --test react
       - name: Type-check the arena against Forge's declarations
         working-directory: examples/arena
@@ -81,9 +81,36 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/forge-browser-tools" --no-audit --no-fund playwright@1.62.1
           echo "NODE_PATH=$RUNNER_TEMP/forge-browser-tools/node_modules" >> "$GITHUB_ENV"
-          node "$RUNNER_TEMP/forge-browser-tools/node_modules/playwright/cli.js" install --with-deps chromium
+          node "$RUNNER_TEMP/forge-browser-tools/node_modules/playwright/cli.js" install --with-deps chromium webkit
       - name: Existing browser regression suite
         run: node tests/browser/smoke.mjs target/release/forge
+      - name: Open the portable catalog and native web preview offline
+        run: node tests/browser/workflows.mjs target/release/forge
+
+  desktop:
+    name: Build the generated macOS desktop app
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Scaffold Native Notes using the built binary
+        run: |
+          cargo build --locked
+          echo "$PWD/target/debug" >> "$GITHUB_PATH"
+          target/debug/forge new "$RUNNER_TEMP/notes" --template native
+      - name: Compile and bundle the desktop application
+        run: |
+          cd "$RUNNER_TEMP/notes"
+          npm ci --no-audit --no-fund
+          npm test
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --lib
+          npm run desktop:build -- --bundles app
+          test -x "src-tauri/target/release/bundle/macos/Native Notes.app/Contents/MacOS/forge-native-notes"
 
   models:
     name: ${{ matrix.template }} (${{ matrix.browser }})

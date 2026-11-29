@@ -22,7 +22,7 @@ function geometryFrom(mesh: MeshData): THREE.BufferGeometry {
   return geometry;
 }
 
-async function openThree(makeCanvas: () => HTMLCanvasElement, signal: AbortSignal): Promise<Graphics> {
+async function openThree(makeCanvas: () => HTMLCanvasElement, signal: AbortSignal, redraw: () => void): Promise<Graphics> {
   const { renderer, backend, fallbackReason } = await createRenderer({
     webgpu: () => new THREE.WebGPURenderer({ canvas: makeCanvas(), antialias: true }),
     webgl: () => new THREE.WebGPURenderer({ canvas: makeCanvas(), antialias: true, forceWebGL: true }),
@@ -41,6 +41,7 @@ async function openThree(makeCanvas: () => HTMLCanvasElement, signal: AbortSigna
   controls.enablePan = false;
   controls.minPolarAngle = 0.05;
   controls.maxPolarAngle = Math.PI * 0.93;
+  controls.addEventListener("change", redraw);
   scene.add(new THREE.HemisphereLight(0xe6f5ff, 0x375457, 2.6));
   const key = new THREE.DirectionalLight(0xffedcf, 4);
   key.position.set(4, 6, 5);
@@ -113,6 +114,7 @@ async function openThree(makeCanvas: () => HTMLCanvasElement, signal: AbortSigna
       renderer.render(scene, camera);
     },
     dispose() {
+      controls.removeEventListener("change", redraw);
       controls.dispose();
       model.geometry.dispose();
       material.dispose();

@@ -49,7 +49,9 @@ function decode(buffer) {
   assert.equal(bytes.readUInt32LE(binaryHeader + 4), 0x004e4942);
   assert.equal(binaryHeader + 8 + binaryLength, bytes.length);
   const binary = bytes.subarray(binaryHeader + 8);
-  assert.deepEqual(json.buffers, [{ byteLength: binary.length }]);
+  const dataLength = json.buffers[0].byteLength;
+  assert.ok(binary.length - dataLength >= 0 && binary.length - dataLength < 4);
+  assert.ok(binary.subarray(dataLength).every((byte) => byte === 0));
   return { json, binary };
 }
 
@@ -58,10 +60,12 @@ function values({ json, binary }, accessorIndex) {
   const view = json.bufferViews[accessor.bufferView];
   const width = { VEC3: 3, VEC2: 2, SCALAR: 1 }[accessor.type];
   assert.equal(view.byteOffset % 4, 0);
-  assert.equal(view.byteLength, accessor.count * width * 4);
+  const componentBytes = accessor.componentType === 5123 ? 2 : 4;
+  assert.equal(view.byteLength, accessor.count * width * componentBytes);
   assert.ok(view.byteOffset + view.byteLength <= binary.length);
-  const read = accessor.componentType === 5126 ? Buffer.prototype.readFloatLE : Buffer.prototype.readUInt32LE;
-  return Array.from({ length: accessor.count * width }, (_, i) => read.call(binary, view.byteOffset + i * 4));
+  const read = accessor.componentType === 5126 ? Buffer.prototype.readFloatLE :
+    accessor.componentType === 5123 ? Buffer.prototype.readUInt16LE : Buffer.prototype.readUInt32LE;
+  return Array.from({ length: accessor.count * width }, (_, i) => read.call(binary, view.byteOffset + i * componentBytes));
 }
 
 test("GLB writes aligned little-endian attributes, bounds, metadata and a canonical PBR model", () => {
@@ -78,8 +82,10 @@ test("GLB writes aligned little-endian attributes, bounds, metadata and a canoni
     baseColorFactor: [...metadata.color, 1], roughnessFactor: metadata.roughness, metallicFactor: metadata.metalness,
   });
   assert.deepEqual(json.accessors.map((a) => [a.componentType, a.count, a.type]), [
-    [5126, 3, "VEC3"], [5126, 3, "VEC3"], [5126, 3, "VEC2"], [5125, 3, "SCALAR"],
+    [5126, 3, "VEC3"], [5126, 3, "VEC3"], [5126, 3, "VEC2"], [5123, 3, "SCALAR"],
   ]);
+  assert.equal(json.buffers[0].byteLength, 102);
+  assert.equal(decoded.binary.length, 104, "odd triangle counts require two bytes of GLB padding");
   assert.deepEqual(json.accessors[0].min, [-2.5, 0, 1]);
   assert.deepEqual(json.accessors[0].max, [2, 3, 1]);
   assert.deepEqual(json.bufferViews.map((view) => view.target), [34962, 34962, 34962, 34963]);
@@ -135,7 +141,7 @@ test("GLB rejects malformed geometry and non-finite material or metadata inputs"
   }
 });
 
-test("GLB preserves indices larger than 65535 without truncation", () => {
+test("GLB switches widths at the reserved 65535 index without truncation", () => {
   const mesh = triangle();
   mesh.positions = new Float32Array(65537 * 3);
   mesh.normals = new Float32Array(65537 * 3);
@@ -143,10 +149,12 @@ test("GLB preserves indices larger than 65535 without truncation", () => {
   for (let i = 0; i < 65537; i++) mesh.normals[i * 3 + 2] = 1;
   mesh.positions[3] = 1;
   mesh.positions[65536 * 3 + 1] = 1;
-  mesh.indices = new Uint32Array([0, 1, 65536]);
-  const decoded = decode(encodeGlb(mesh, options()));
-  assert.equal(decoded.json.accessors[3].componentType, 5125);
-  assert.deepEqual(values(decoded, 3), [0, 1, 65536]);
+  for (const [highest, type] of [[65534, 5123], [65535, 5125], [65536, 5125]]) {
+    mesh.indices = new Uint32Array([0, 1, highest]);
+    const decoded = decode(encodeGlb(mesh, options()));
+    assert.equal(decoded.json.accessors[3].componentType, type);
+    assert.deepEqual(values(decoded, 3), [0, 1, highest]);
+  }
 });
 
 test("the real Three GLTFLoader reopens exported geometry, material, extras and identity transforms", async () => {

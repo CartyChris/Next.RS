@@ -91,7 +91,7 @@ function materialFor(name: string, parameters?: ModelParameters): GlbOptions {
 // Browser startup stays in the mount call, including in server/static builds.
 export async function openEditor(
   container: HTMLDivElement, options: ViewOptions,
-  openGraphics: (makeCanvas: () => HTMLCanvasElement, signal: AbortSignal) => Promise<Graphics>,
+  openGraphics: (makeCanvas: () => HTMLCanvasElement, signal: AbortSignal, redraw: () => void) => Promise<Graphics>,
 ): Promise<ModelView> {
   const { signal, onStats, onError } = options;
   const generator = await loadMeshGenerator(wasmUrl, { signal });
@@ -109,8 +109,9 @@ export async function openEditor(
     return canvas;
   };
   let graphics: Graphics;
+  let requestRedraw: (() => void) | undefined;
   try {
-    graphics = await openGraphics(makeCanvas, signal);
+    graphics = await openGraphics(makeCanvas, signal, () => requestRedraw?.());
   } catch (error) {
     generator.dispose();
     pendingCanvas?.remove();
@@ -126,12 +127,15 @@ export async function openEditor(
   let current: { mesh: MeshData; material: GlbOptions } | undefined;
   let stopFit: FitDisposer | undefined;
   let stopLoop: (() => void) | undefined;
+  let pendingFrame: number | undefined;
+  let previousAnimationTime: number | undefined;
   const quality = adaptiveQuality({
     minDpr: 0.75, maxDpr: 1.5, initialDpr: Math.max(0.75, Math.min(devicePixelRatio || 1, 1.5)),
     onChange: () => stopFit?.refresh(),
   });
   const downloads = new Map<string, ReturnType<typeof setTimeout>>();
-  const reset = () => { rotation = 0; graphics.reset(); };
+  const reset = () => { rotation = 0; graphics.reset(); requestRedraw?.(); };
+  const zoom = (factor: number) => { graphics.zoom(factor); requestRedraw?.(); };
   const install = (mesh: MeshData, material: GlbOptions, scale: number, generationMs: number | null) => {
     if (disposed) throw new Error("Model view has been disposed.");
     graphics.setMesh(mesh, material, scale);
@@ -168,6 +172,16 @@ export async function openEditor(
       default: return;
     }
     event.preventDefault();
+    requestRedraw?.();
+  };
+  const cancelPendingFrame = () => {
+    if (pendingFrame !== undefined) cancelAnimationFrame(pendingFrame);
+    pendingFrame = undefined;
+  };
+  const visibility = () => {
+    previousAnimationTime = undefined;
+    if (document.hidden) cancelPendingFrame();
+    else requestRedraw?.();
   };
   const contextLost = () => {
     dispose();
@@ -179,6 +193,8 @@ export async function openEditor(
     signal.removeEventListener("abort", dispose);
     canvas.removeEventListener("keydown", keyboard);
     canvas.removeEventListener("webglcontextlost", contextLost);
+    document.removeEventListener("visibilitychange", visibility);
+    cancelPendingFrame();
     stopLoop?.();
     stopFit?.();
     quality.dispose();
@@ -193,34 +209,58 @@ export async function openEditor(
     graphics.draw(rotation, wireframe, normals);
     canvas.dataset.frames = String(++frames);
   };
+  const drawSafely = (animated: boolean) => {
+    try {
+      if (animated) {
+        const now = performance.now();
+        if (previousAnimationTime !== undefined) quality.sample(now - previousAnimationTime);
+        previousAnimationTime = now;
+      }
+      draw();
+    } catch (error) {
+      dispose();
+      onError(error instanceof Error ? error : new Error("The graphics renderer stopped."));
+    }
+  };
+  requestRedraw = () => {
+    if (!paused || !current || disposed || document.hidden || pendingFrame !== undefined) return;
+    // A paused preview redraws only for a change. A render may itself change
+    // the camera while Three.js finishes damping a gesture.
+    pendingFrame = requestAnimationFrame(() => {
+      pendingFrame = undefined;
+      drawSafely(false);
+    });
+  };
+  const syncAnimation = () => {
+    stopLoop?.();
+    stopLoop = undefined;
+    if (paused) {
+      requestRedraw?.();
+      return;
+    }
+    cancelPendingFrame();
+    previousAnimationTime = undefined;
+    stopLoop = loop({
+      update(dt) { rotation = (rotation + dt * 0.24) % (2 * Math.PI); },
+      render() { drawSafely(true); },
+    });
+  };
   try {
     if (signal.aborted) throw new DOMException("Viewer setup was cancelled.", "AbortError");
     signal.addEventListener("abort", dispose, { once: true });
     canvas.addEventListener("keydown", keyboard);
+    document.addEventListener("visibilitychange", visibility);
     if (backend === "rust-webgl2") canvas.addEventListener("webglcontextlost", contextLost);
     stopFit = fit(canvas, (width, height, dpr) => {
       graphics.resize(width, height, dpr);
       canvas.dataset.dpr = String(dpr);
+      requestRedraw?.();
     }, { maxDpr: () => quality.dpr });
     const source = options.source ?? { kind: "procedural", parameters: initialParameters };
     if (source.kind === "procedural") generate(source.parameters);
     else importMesh(source.mesh, source.filename);
     draw(); // Fail startup if the first frame cannot be submitted.
-    let previousTime = performance.now();
-    stopLoop = loop({
-      update(dt) { if (!paused) rotation = (rotation + dt * 0.24) % (2 * Math.PI); },
-      render() {
-        try {
-          const now = performance.now();
-          quality.sample(now - previousTime);
-          previousTime = now;
-          draw();
-        } catch (error) {
-          dispose();
-          onError(error instanceof Error ? error : new Error("The graphics renderer stopped."));
-        }
-      },
-    });
+    syncAnimation();
   } catch (error) {
     dispose();
     throw error;
@@ -228,11 +268,14 @@ export async function openEditor(
 
   return {
     generate, importMesh,
-    setWireframe(value) { wireframe = value; },
-    setNormals(value) { normals = value; },
-    setPaused(value) { paused = value; },
-    reset,
-    zoom(factor) { graphics.zoom(factor); },
+    setWireframe(value) { wireframe = value; requestRedraw?.(); },
+    setNormals(value) { normals = value; requestRedraw?.(); },
+    setPaused(value) {
+      if (paused === value || disposed) return;
+      paused = value;
+      syncAnimation();
+    },
+    reset, zoom,
     async exportGlb() {
       if (!current) throw new Error("Model view has been disposed.");
       const bytes = encodeGlb(current.mesh, current.material);

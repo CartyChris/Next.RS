@@ -106,6 +106,34 @@ For example, this triangle is valid input:
 | Blender, CAD or asset-generation tools | Export a static, triangulated OBJ in Y-up metres and convert with `tools/mesh.py obj`. OBJ material libraries, textures, rigs and animation have no field in this contract. |
 | Hosted backend | Fetch mesh JSON from a same-origin API and pass the parsed body to `parseMeshJson`. Run Python in a separate service or asset build step. The Next.RS server runtime executes JS route handlers in QuickJS. |
 
+### Make reusable props and lower-detail variants
+
+Save a cross-section in `knob.lathe.json`. Each pair gives the radius and Y
+height in metres. The profile starts at `[0, 0]`, ends at radius zero above
+the base and has positive interior radii at nondecreasing heights.
+
+```json
+{"version":1,"profile":[[0,0],[0.22,0],[0.25,0.04],[0.25,0.1],[0.2,0.14],[0.1,0.18],[0,0.2]]}
+```
+
+```sh
+python3 tools/mesh.py lathe knob.lathe.json --segments 64 -o knob-near.mesh.json
+python3 tools/mesh.py lathe knob.lathe.json --segments 16 -o knob-far.mesh.json
+```
+
+The `lathe` command uses the Python standard library. It takes 3–256 profile
+points and 8–128 angular segments in multiples of four. Both variants keep
+the same Y-up, bottom-center pivot and bounds. For this example, 64 segments
+produce 640 triangles and 16 segments produce 160. Import either version in
+Model Lab to check the silhouette from the intended camera distance, then
+export it as GLB. Keep the recipe as the editable source. Application code
+can choose which asset to load.
+
+Model Lab exports 16-bit indices whenever the largest index is at most
+65,534. It uses 32-bit indices for larger values to avoid the reserved
+16-bit restart index. The 32-segment pawn's exported GLB fell from 41,352
+to 32,904 bytes with identical geometry and material. [glTF 2.0 index rules](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#meshes).
+
 To iterate offline, run `forge dev --target single-html`. For a standalone
 artifact use `forge build --target single-html`; for static hosting use
 `forge build --target static`. For live API routes or multiplayer sockets use
@@ -387,6 +415,11 @@ Hidden-tab and very long suspension samples are ignored. Dispose controls,
 quality sampling and canvas resizing when leaving the page.
 Call `fit`'s refresh method when the quality cap changes, rather than resizing
 the graphics buffer on every frame.
+
+Model Lab samples frame times while rotating. A paused preview redraws on
+camera or model changes, resize and when the tab becomes visible. It stops
+submitting frames after the preview settles, including when the system's
+reduced-motion preference starts it paused.
 
 ## iOS and verification limits
 

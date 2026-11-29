@@ -17,9 +17,9 @@ export type {
   CardTitleProps, BadgeProps, AlertProps, NavProps, NavLinkProps, SpinnerProps, SkeletonProps, AvatarProps,
   ProgressProps, StatProps, EmptyStateProps, Crumb, BreadcrumbsProps, PaginationProps, ImageProps, PageHeaderProps,
 } from "./primitives";
-export { TextInput, Select, Textarea, Checkbox, Switch, RadioGroup, SegmentedControl, Slider } from "./fields";
+export { TextInput, SearchInput, Select, Textarea, Checkbox, Switch, RadioGroup, SegmentedControl, Slider } from "./fields";
 export type {
-  FieldContent, TextInputProps, SelectProps, TextareaProps, CheckboxProps, SwitchProps, ChoiceOption,
+  FieldContent, TextInputProps, SearchInputProps, SelectProps, TextareaProps, CheckboxProps, SwitchProps, ChoiceOption,
   RadioGroupProps, SegmentedControlProps, SliderProps,
 } from "./fields";
 export { Dialog, Drawer } from "./dialog";

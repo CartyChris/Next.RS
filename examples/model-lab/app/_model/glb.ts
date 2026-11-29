@@ -35,9 +35,16 @@ export function encodeGlb(mesh: MeshAttributes, options: GlbOptions): ArrayBuffe
       throw new Error("GLB normals must have unit length.");
     }
   }
-  if (!uvs.every(Number.isFinite) || !indices.every((index) => index < vertexCount)) {
+  if (!uvs.every(Number.isFinite)) {
     throw new Error("GLB requires finite UVs and indices within the vertex buffer.");
   }
+  let maxIndex = 0;
+  for (const index of indices) {
+    if (index >= vertexCount) throw new Error("GLB requires indices within the vertex buffer.");
+    maxIndex = Math.max(maxIndex, index);
+  }
+  // glTF reserves the all-ones index value for primitive restart.
+  const indexBytes = maxIndex < 0xffff ? 2 : 4;
   const unitValue = (value: number) => Number.isFinite(value) && value >= 0 && value <= 1;
   if (!Array.isArray(options.color) || options.color.length !== 3 || !options.color.every(unitValue)
       || !unitValue(options.roughness) || !unitValue(options.metalness)) {
@@ -48,13 +55,17 @@ export function encodeGlb(mesh: MeshAttributes, options: GlbOptions): ArrayBuffe
     throw new Error("GLB metadata must contain a name and finite numbers or strings.");
   }
 
-  const arrays = [positions, normals, uvs, indices];
+  const attributes = [positions, normals, uvs];
   let binaryLength = 0;
-  const bufferViews = arrays.map((array, index) => {
-    const view = { buffer: 0, byteOffset: binaryLength, byteLength: array.byteLength, target: index === 3 ? 34963 : 34962 };
+  const bufferViews = attributes.map((array) => {
+    const view = { buffer: 0, byteOffset: binaryLength, byteLength: array.byteLength, target: 34962 };
     binaryLength += array.byteLength;
     return view;
   });
+  const indexOffset = binaryLength;
+  const indexLength = indices.length * indexBytes;
+  bufferViews.push({ buffer: 0, byteOffset: indexOffset, byteLength: indexLength, target: 34963 });
+  binaryLength += indexLength;
   const document = {
     asset: { version: "2.0", generator: "Next.RS Rust model lab" },
     scene: 0,
@@ -68,13 +79,14 @@ export function encodeGlb(mesh: MeshAttributes, options: GlbOptions): ArrayBuffe
       { bufferView: 0, componentType: 5126, count: vertexCount, type: "VEC3", min: minimum, max: maximum },
       { bufferView: 1, componentType: 5126, count: vertexCount, type: "VEC3" },
       { bufferView: 2, componentType: 5126, count: vertexCount, type: "VEC2" },
-      { bufferView: 3, componentType: 5125, count: indices.length, type: "SCALAR" },
+      { bufferView: 3, componentType: indexBytes === 2 ? 5123 : 5125, count: indices.length, type: "SCALAR" },
     ],
   };
   const json = new TextEncoder().encode(JSON.stringify(document));
   const jsonLength = Math.ceil(json.length / 4) * 4;
   const binaryStart = 12 + 8 + jsonLength + 8;
-  const length = binaryStart + binaryLength;
+  const paddedBinaryLength = Math.ceil(binaryLength / 4) * 4;
+  const length = binaryStart + paddedBinaryLength;
   if (length > 0xffffffff) throw new Error("GLB exceeds its 32-bit file size limit.");
   const result = new ArrayBuffer(length);
   const view = new DataView(result);
@@ -86,17 +98,19 @@ export function encodeGlb(mesh: MeshAttributes, options: GlbOptions): ArrayBuffe
   view.setUint32(16, 0x4e4f534a, true);
   bytes.fill(0x20, 20, 20 + jsonLength);
   bytes.set(json, 20);
-  view.setUint32(binaryStart - 8, binaryLength, true);
+  view.setUint32(binaryStart - 8, paddedBinaryLength, true);
   view.setUint32(binaryStart - 4, 0x004e4942, true);
-  // All attributes use 4-byte components, so every buffer view is aligned.
   // DataView makes the glTF little-endian requirement independent of the host.
-  for (let index = 0; index < arrays.length; index++) {
-    const array = arrays[index];
+  for (let index = 0; index < attributes.length; index++) {
+    const array = attributes[index];
     const start = binaryStart + bufferViews[index].byteOffset;
-    for (let i = 0; i < array.length; i++) {
-      if (index === 3) view.setUint32(start + i * 4, array[i], true);
-      else view.setFloat32(start + i * 4, array[i], true);
-    }
+    for (let i = 0; i < array.length; i++) view.setFloat32(start + i * 4, array[i], true);
+  }
+  const indexStart = binaryStart + indexOffset;
+  if (indexBytes === 2) {
+    for (let i = 0; i < indices.length; i++) view.setUint16(indexStart + i * 2, indices[i], true);
+  } else {
+    for (let i = 0; i < indices.length; i++) view.setUint32(indexStart + i * 4, indices[i], true);
   }
   return result;
 }

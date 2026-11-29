@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Pocket catalog",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["title", "records"],
+  "properties": {
+    "title": { "type": "string", "minLength": 1, "maxLength": 72, "pattern": "\\S" },
+    "records": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "category", "description"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "\\S" },
+          "category": { "type": "string", "minLength": 1, "maxLength": 32, "pattern": "\\S" },
+          "description": { "type": "string", "minLength": 1, "maxLength": 220, "pattern": "\\S" },
+          "shape": { "type": "string", "enum": ["orb", "column", "prism", "vessel", "tile", "loop"] }
+        }
+      }
+    }
+  }
+}

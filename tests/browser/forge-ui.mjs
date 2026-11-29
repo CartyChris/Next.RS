@@ -105,6 +105,10 @@ async function noJavaScript(browser, url, colorScheme) {
     if (url.startsWith("http") && colorScheme === "light") {
       await page.goto(new URL("guide", url).href);
       await page.getByRole("heading", { level: 1, name: "Component guide", exact: true }).waitFor();
+      await page.goto(new URL("components", url).href);
+      await page.getByRole("searchbox", { name: "Search services" }).waitFor();
+      assert.equal(await page.getByRole("table", { name: "Services" }).locator("tbody tr").count(), 4,
+        "the unfiltered services render before hydration");
     }
   } finally {
     await context.close();
@@ -260,6 +264,54 @@ function contrastOf(locator) {
   });
 }
 
+async function checkServiceSearch(page, audit) {
+  const search = page.getByRole("searchbox", { name: "Search services" });
+  const clear = page.getByRole("button", { name: "Clear service search" });
+  const status = (count) => page.getByRole("status").filter({ hasText: new RegExp(`^${count} of 4 services$`) });
+  const rows = page.getByRole("table", { name: "Services" }).locator("tbody tr");
+
+  await status(4).waitFor();
+  assert.equal(await clear.count(), 0, "an empty search has no clear button in the tab order");
+  await search.fill("  payments ");
+  await status(1).waitFor();
+  assert.equal(await rows.count(), 1);
+  await rows.first().getByRole("cell", { name: "Billing", exact: true }).waitFor();
+  const descriptionId = await page.getByText("Filter by service, owner or status.", { exact: true }).getAttribute("id");
+  assert.ok(descriptionId, "the search description has an ID");
+  assert.equal(await search.getAttribute("aria-describedby"), descriptionId);
+
+  const assertClearFits = async () => {
+    const inputBox = await search.boundingBox();
+    const buttonBox = await clear.boundingBox();
+    assert.ok(buttonBox.width >= 40 && buttonBox.height >= 40, "the clear control has a full-size target");
+    assert.ok(buttonBox.x >= inputBox.x && buttonBox.x + buttonBox.width <= inputBox.x + inputBox.width + 1,
+      "the clear control stays inside the field");
+  };
+  await assertClearFits();
+  const mobile = page.viewportSize();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await assertClearFits();
+  await page.setViewportSize(mobile);
+
+  await page.keyboard.press("Tab");
+  await focusIs(clear, "the search clear button after Tab");
+  assert.equal(await clear.evaluate((element) => getComputedStyle(element).outlineStyle), "solid");
+  if (audit) await assertAxe(page, "Filtered services with a focused clear button");
+  await page.keyboard.press("Enter");
+  await status(4).waitFor();
+  await focusIs(search, "the search input after clearing");
+  assert.equal(await search.inputValue(), "");
+
+  await search.fill("missing service");
+  await status(0).waitFor();
+  await rows.first().getByText("No services match your search.", { exact: true }).waitFor();
+  await search.press("Escape");
+  await status(4).waitFor();
+  assert.equal(await rows.count(), 4);
+  assert.equal(await search.inputValue(), "");
+  await focusIs(search, "the search input after Escape");
+}
+
 async function checkGallery(page, target, audit) {
   const navigation = page.getByRole("navigation", { name: "Workspace" });
   await navigation.getByRole("link", { name: "Component gallery" }).click();
@@ -392,6 +444,8 @@ async function checkGallery(page, target, audit) {
   assert.equal(await save.getAttribute("aria-busy"), "true");
   await toasts.getByText("Changes saved", { exact: true }).waitFor();
   assert.equal(await save.getAttribute("aria-busy"), null);
+
+  await checkServiceSearch(page, audit);
 
   // Table sorting (text, then numbers) and pagination.
   const table = page.getByRole("table", { name: "Services" });

@@ -44,10 +44,12 @@ The viewer catches initialization errors and displays them in the interface.
   buttons adjust distance. With the canvas focused, arrow keys orbit, `+` / `-`
   zoom and `Home` resets the view.
 - Pause rotation, inspect wireframe or surface-normal shading, and reset the view.
-  Reduced-motion preferences disable automatic rotation on startup.
+  Reduced-motion preferences disable automatic rotation on startup. A paused
+  view redraws when the scene, camera or canvas changes.
 - **Export GLB** downloads the current geometry with its normals, UVs, indices and
   PBR material. Export uses right-handed, Y-up coordinates in metres. Preview
   rotation, wireframe, the grid and normal-debug material are excluded.
+  The file uses 16-bit indices when all indices fit below 65,535.
   A synchronous binary writer serializes this single mesh without file reads;
   it does not support exporting arbitrary scenes, textures or animations.
 - `?renderer=webgl` forces the WebGL 2 path for reproducible compatibility checks.
@@ -63,11 +65,17 @@ from physical iPhone/iPad performance testing.
 
 ```sh
 python3 tools/mesh.py pawn --segments 32 -o pawn.mesh.json
+python3 tools/mesh.py lathe profile.lathe.json --segments 32 -o prop.mesh.json
 python3 tools/mesh.py obj scene.obj -o scene.mesh.json
 ```
 
-Use the mesh JSON file input to open either file, then inspect or export it as
-GLB. The file-size limit is 8 MiB. OBJ input must be triangulated. The converter
+The lathe input is version-1 JSON with a `profile` array of `[radius, height]`
+pairs in metres. For example, `{"version":1,"profile":[[0,0],[0.25,0],[0.25,0.1],[0,0.1]]}`
+defines a round puck. Generate lower-detail versions with fewer angular segments
+in multiples of four to retain the bounds and pivot.
+
+Use the mesh JSON file input to open a generated file, then inspect or export it
+as GLB. The file-size limit is 8 MiB. OBJ input must be triangulated. The converter
 preserves supplied UVs and normals, and supplies flat normals and zero UVs for
 missing attributes. File units and orientation should already be Y-up metres.
 For a JS producer, call `validateMesh` directly on Float32Array positions,
@@ -83,8 +91,8 @@ that supports those features. See `forge docs --read models` for the limits.
 
 The Rust backend takes validated `MeshData` in `app/_model/rust-renderer.ts`,
 when that file is present. Use `setMesh` when geometry changes and `draw` on
-each rendered frame. The editor reuses the Forge game loop, resize handling and
-adaptive resolution. The Rust crate owns shader source, camera transforms and
+each rendered frame. The editor uses the Forge game loop for rotation, along
+with resize handling and adaptive resolution. The Rust crate owns shader source, camera transforms and
 draw modes, while the browser host keeps WebGL object handles. It previews one
 opaque mesh. For textured or animated scenes, use a renderer with those
 facilities. See `forge docs --read models` for example code and supported paths.

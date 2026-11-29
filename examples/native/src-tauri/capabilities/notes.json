@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "notes",
+  "description": "Allow the local notes window to read and add notes",
+  "windows": ["main"],
+  "permissions": ["allow-list-notes", "allow-add-note"]
+}
