@@ -46,3 +46,5 @@ npm run desktop:build -- --no-bundle
 ```
 
 The Rust tests check persistence across connections, concurrent inserts, and rejected input without the webview dependencies. The final command compiles the full shell and embeds the frontend while skipping installer packaging. On a desktop, save a multiline note, reopen the app, and check that the note and line breaks persist. Use `npm run desktop:build` to verify the installer on a supported host.
+
+The initial scaffold was exercised on Debian Trixie x86-64 using the executable extracted from a generated `.deb`. A note saved through its native WebKit window appeared in SQLite and in the window after closing and relaunching. The macOS workflow separately builds the generated `.app` and checks its executable. Run the window and persistence check on each platform you distribute.

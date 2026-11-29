@@ -472,7 +472,8 @@ async function checkGallery(page, target, audit) {
   await opener.click();
   const drawer = page.getByRole("dialog", { name: "Gateway" });
   await drawer.waitFor();
-  await delay(250);
+  // WebKit may still apply an animation's transform after it reports a finished state.
+  await page.waitForFunction((panel) => panel.getAnimations().length === 0, await drawer.elementHandle());
   const edge = await drawer.evaluate((element) => window.innerWidth - element.getBoundingClientRect().right);
   assert.ok(Math.abs(edge) <= 1, `the drawer sits on the right edge (off by ${edge}px)`);
   if (audit) await assertAxe(page, "Drawer");

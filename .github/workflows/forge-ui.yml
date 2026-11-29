@@ -46,6 +46,8 @@ jobs:
         working-directory: tests/browser
         run: |
           npm install --no-save --package-lock=false --no-audit --no-fund axe-core@4.14.0
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium webkit
       - name: Check SSR, static HTML, and offline HTML
-        run: node tests/browser/forge-ui.mjs
+        run: |
+          node tests/browser/forge-ui.mjs
+          FORGE_UI_BROWSER=webkit node tests/browser/forge-ui.mjs
