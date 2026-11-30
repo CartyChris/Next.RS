@@ -26,3 +26,7 @@ From a clone with current main history, either of these commands recreates the o
 git branch feat/rust-webgl2-model-backend 49db4e4bf499d7a03fe09ecf6d620e6f3ce65cee
 git branch integration/agent-workflows b9300ad327d548373a4872f27a4cf7879bcf917e
 ```
+
+## Completed cleanup
+
+GitHub deleted both named branches. Its All branches view and an independent `git ls-remote --heads origin` each showed only `refs/heads/main` at `a377e1ffc98ad7880007183388e8373cd62eaa0d`. `git fetch --prune` reported both branch removals. All ten main-branch checks passed on that archive commit. The only file added since PR #4 was this log. Both original branch tips remain ancestors of main.
