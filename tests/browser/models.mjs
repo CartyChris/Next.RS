@@ -112,13 +112,57 @@ async function pause(page) {
   await delay(150); // Let camera damping settle before comparing geometry.
 }
 
-async function pausedFrameCount(page) {
+async function pausedFrameCount(page, settleTimeoutMs = 5000) {
   const canvas = page.locator("#model-canvas");
-  const before = Number(await canvas.getAttribute("data-frames"));
+  // Pausing and initial layout can both queue one last redraw. Wait for a
+  // quiet stretch before starting a separate, strict measurement interval.
+  const before = await canvas.evaluate((canvas, timeoutMs) => new Promise((resolve, reject) => {
+    let quietTimer;
+    const observer = new MutationObserver(waitForQuiet);
+    const deadline = setTimeout(() => {
+      cleanup();
+      reject(new Error(`paused frame counter did not settle within ${timeoutMs} ms`));
+    }, timeoutMs);
+    function cleanup() {
+      observer.disconnect();
+      clearTimeout(quietTimer);
+      clearTimeout(deadline);
+    }
+    function waitForQuiet() {
+      clearTimeout(quietTimer);
+      quietTimer = setTimeout(() => {
+        cleanup();
+        resolve(Number(canvas.dataset.frames));
+      }, 300);
+    }
+    observer.observe(canvas, { attributes: true, attributeFilter: ["data-frames"] });
+    waitForQuiet();
+  }), settleTimeoutMs);
+  assert.ok(Number.isSafeInteger(before) && before > 0, "the frame counter records a rendered frame");
   await delay(300);
   const after = Number(await canvas.getAttribute("data-frames"));
   assert.equal(after, before, "a settled paused preview submits zero frames over 300 ms");
   return after;
+}
+
+async function pausedFrameCheck() {
+  return withPage({}, async ({ page }) => {
+    await page.setContent('<canvas id="model-canvas" data-frames="2"></canvas>');
+    const canvas = page.locator("#model-canvas");
+    await canvas.evaluate((canvas) => {
+      setTimeout(() => { canvas.dataset.frames = "3"; }, 200);
+    });
+    assert.equal(await pausedFrameCount(page), 3, "a queued redraw can finish before the idle measurement");
+
+    const timer = await canvas.evaluate((canvas) => setInterval(() => {
+      canvas.dataset.frames = String(Number(canvas.dataset.frames) + 1);
+    }, 25));
+    try {
+      await assert.rejects(pausedFrameCount(page, 1000), /paused frame counter did not settle within 1000 ms/);
+    } finally {
+      await page.evaluate((timer) => clearInterval(timer), timer);
+    }
+  });
 }
 
 async function canvasImage(page, filename) {
@@ -420,7 +464,6 @@ async function desktopModel(url) {
   return withPage({ reducedMotion: "reduce" }, async ({ page, errors, requests }) => {
     const dimensions = await ready(page, url);
     assert.equal(await page.locator("#model-pause").getAttribute("aria-pressed"), "true");
-    await delay(150);
     const idleFrames = await pausedFrameCount(page);
     const initial = await canvasImage(page, "desktop-torus.png");
     const box = await page.locator("#model-canvas").boundingBox();
@@ -471,7 +514,6 @@ async function desktopModel(url) {
     assert.notEqual(solid.hash, wireframe.hash, "wireframe changes the rendered surface");
     const visibility = await lifecycleCheck(page, "#model-canvas");
     assert.equal(visibility.whileHidden, visibility.before); assert.ok(visibility.resumed > visibility.whileHidden);
-    await delay(150);
     const resizedFrames = await pausedFrameCount(page);
     await page.setViewportSize({ width: 760, height: 650 });
     await page.waitForFunction((old) => document.querySelector("#model-canvas").clientWidth !== old, dimensions.cssWidth);
@@ -699,6 +741,7 @@ try {
   } : process.env.WEBKIT_PATH ? { executablePath: process.env.WEBKIT_PATH } : {};
   browser = await playwright[engine].launch(options);
   await check("browser input, visibility, resize, and actual WebGL fallback", runtimeControls);
+  await check("paused-frame check waits for a queued redraw and rejects continuous drawing", pausedFrameCheck);
   await check("hosted Rust WASM asset, default CSP, and rendered pixels", hostedModel);
   execFileSync(forge, ["build", example, "--target", "single-html"], { stdio: "inherit" });
   assert.deepEqual(await readdir(dist), ["index.html"], "the artifact consists of one HTML file");
