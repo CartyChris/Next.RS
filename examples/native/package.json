@@ -1,0 +1,28 @@
+{
+  "name": "forge-native-notes",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "web:dev": "forge dev --host 127.0.0.1",
+    "web:build": "forge build --target single-html",
+    "desktop:dev": "tauri dev --no-dev-server",
+    "desktop:build": "tauri build",
+    "desktop:assets": "npm run web:build && tauri icon assets/app-icon.svg --output src-tauri/icons",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/native-checks.mjs"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
+    "@types/react": "^19.2.0",
+    "typescript": "~5.9.3"
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Native Notes",
+  "version": "0.1.0",
+  "identifier": "com.nextrs.nativenotes",
+  "build": {
+    "beforeDevCommand": { "script": "npm run desktop:assets", "wait": true },
+    "beforeBuildCommand": "npm run desktop:assets",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [{
+      "label": "main",
+      "title": "Native Notes",
+      "width": 760,
+      "height": 640,
+      "minWidth": 380,
+      "minHeight": 420
+    }],
+    "security": {
+      "capabilities": ["notes"],
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self'",
+        "style-src": "'self'",
+        "connect-src": "ipc: http://ipc.localhost https://ipc.localhost",
+        "object-src": "'none'",
+        "base-uri": "'none'",
+        "frame-src": "'none'",
+        "form-action": "'none'"
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"]
+  }
+}

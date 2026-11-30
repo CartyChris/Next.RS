@@ -398,6 +398,15 @@ declare module "forge:ui/fields" {
     export interface CheckboxProps extends FieldContent, Omit<ComponentPropsWithRef<"input">, "type" | "children"> {
     }
     export function TextInput({ id, label, description, error, className, ...props }: TextInputProps): import("react").JSX.Element;
+    export interface SearchInputProps extends Omit<TextInputProps, "type" | "value" | "defaultValue" | "onChange"> {
+        value: string;
+        /** Called when the user edits or clears the search. */
+        onValueChange: (value: string) => void;
+        /** Accessible name of the clear button. Defaults to "Clear search". */
+        clearLabel?: string;
+    }
+    /** A labeled search field that clears by button or Escape and keeps focus on the input. */
+    export function SearchInput({ id, label, description, error, className, value, onValueChange, clearLabel, onKeyDown, ref, ...props }: SearchInputProps): import("react").JSX.Element;
     export function Select({ id, label, description, error, className, ...props }: SelectProps): import("react").JSX.Element;
     export function Textarea({ id, label, description, error, className, ...props }: TextareaProps): import("react").JSX.Element;
     export function Checkbox({ id, label, description, error, className, ...props }: CheckboxProps): import("react").JSX.Element;
@@ -722,8 +731,8 @@ declare module "forge:ui" {
     export type { IconName, IconProps } from "forge:ui/icon";
     export { Theme, Container, Stack, Row, Grid, Divider, Heading, Text, Kbd, Code, Button, ButtonLink, IconButton, ButtonGroup, AppLink, Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter, Badge, Alert, Nav, NavLink, Spinner, Skeleton, Avatar, Progress, Stat, EmptyState, Breadcrumbs, Pagination, Image, PageHeader, } from "forge:ui/primitives";
     export type { ThemeMode, ThemeProps, ThemeToken, ThemeTokens, Accent, AccentPreset, Radius, Density, Spacing, Tone, ContainerProps, StackProps, RowProps, GridProps, DividerProps, HeadingProps, TextProps, ButtonVariant, ButtonSize, ButtonAppearance, ButtonProps, ButtonLinkProps, IconButtonProps, ButtonGroupProps, CardProps, CardTitleProps, BadgeProps, AlertProps, NavProps, NavLinkProps, SpinnerProps, SkeletonProps, AvatarProps, ProgressProps, StatProps, EmptyStateProps, Crumb, BreadcrumbsProps, PaginationProps, ImageProps, PageHeaderProps, } from "forge:ui/primitives";
-    export { TextInput, Select, Textarea, Checkbox, Switch, RadioGroup, SegmentedControl, Slider } from "forge:ui/fields";
-    export type { FieldContent, TextInputProps, SelectProps, TextareaProps, CheckboxProps, SwitchProps, ChoiceOption, RadioGroupProps, SegmentedControlProps, SliderProps, } from "forge:ui/fields";
+    export { TextInput, SearchInput, Select, Textarea, Checkbox, Switch, RadioGroup, SegmentedControl, Slider } from "forge:ui/fields";
+    export type { FieldContent, TextInputProps, SearchInputProps, SelectProps, TextareaProps, CheckboxProps, SwitchProps, ChoiceOption, RadioGroupProps, SegmentedControlProps, SliderProps, } from "forge:ui/fields";
     export { Dialog, Drawer } from "forge:ui/dialog";
     export type { DialogProps, DrawerProps } from "forge:ui/dialog";
     export { Tabs, Accordion } from "forge:ui/tabs";

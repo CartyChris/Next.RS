@@ -20,6 +20,16 @@ const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "
 
 /// Documentation shipped inside the binary: `(name, summary, markdown)`.
 pub const DOCS: &[(&str, &str, &str)] = &[
+    (
+        "native",
+        "Package a desktop app with a React view and local Rust/SQLite backend",
+        include_str!("../docs/NATIVE.md"),
+    ),
+    (
+        "workflows",
+        "Short, testable tasks for web apps, offline catalogs, native apps and 3D assets",
+        include_str!("../docs/WORKFLOWS.md"),
+    ),
     ("agents", "Start here: commands, conventions and pitfalls for agents", include_str!("../docs/AGENT_GUIDE.md")),
     (
         "guide",
@@ -35,6 +45,25 @@ pub const DOCS: &[(&str, &str, &str)] = &[
         include_str!("../docs/MODELS.md"),
     ),
 ];
+
+pub fn document(requested: &str) -> Result<(&'static str, &'static str, &'static str)> {
+    DOCS.iter().copied().find(|(name, _, _)| *name == requested).ok_or_else(|| {
+        anyhow!(
+            "Unknown doc \"{requested}\". Available: {}",
+            DOCS.iter().map(|doc| doc.0).collect::<Vec<_>>().join(", ")
+        )
+    })
+}
+
+/// Prefer an exact heading, falling back to the existing partial-match behavior.
+pub fn find_section<'a>(sections: &'a [Section], wanted: &str, doc: &str) -> Result<&'a Section> {
+    let heading = wanted.trim().to_lowercase();
+    sections
+        .iter()
+        .find(|s| s.heading.to_lowercase() == heading)
+        .or_else(|| sections.iter().find(|s| !heading.is_empty() && s.heading.to_lowercase().contains(&heading)))
+        .with_context(|| format!("No section \"{wanted}\" in {doc}. Read the document outline for available headings."))
+}
 
 /// One heading and the text under it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -310,7 +339,7 @@ fn tools() -> Value {
         {
             "name": "forge_docs_read",
             "title": "Read a Next.RS doc",
-            "description": "Read one built-in document. Without `section` it returns the document's outline (its headings); with `section` it returns that section's markdown. Documents: agents (start here), guide, ui, design, architecture, models (Rust/WASM and mobile 3D).",
+            "description": "Read one built-in document. Omit section for its outline or pass a heading for just that task. Start with workflows for offline catalogs, web apps, native desktops and procedural assets. The doc enum lists every available document.",
             "inputSchema": { "type": "object", "properties": {
                 "doc": { "type": "string", "enum": DOCS.iter().map(|d| d.0).collect::<Vec<_>>() },
                 "section": { "type": "string", "description": "A heading from the outline, e.g. \"Loaders\" (case-insensitive, partial match allowed)" }
@@ -345,7 +374,7 @@ fn tools() -> Value {
         {
             "name": "forge_new",
             "title": "Create a project",
-            "description": "Create a new Next.RS project from a template in an empty or missing directory. Afterwards install npm dependencies (vanilla needs none), then `forge dev`. The models template includes locked dependencies and requires Cargo plus the wasm32-unknown-unknown Rust target.",
+            "description": "Create a Next.RS project in an empty or missing directory. Run the returned nextCommands in that directory. Pick pocket for a no-install catalog, starter for server-backed React, native for desktop with Rust/SQLite, or a models template for Rust/WASM assets.",
             "inputSchema": { "type": "object", "properties": {
                 "dir": { "type": "string", "description": "Directory to create, e.g. \"my-app\"" },
                 "template": { "type": "string", "enum": scaffold::TEMPLATES.iter().map(|t| t.0).collect::<Vec<_>>(), "default": "starter" }
@@ -455,11 +484,8 @@ async fn call_tool(name: &str, args: &Value) -> Result<Value> {
             Ok(text_result(text, Some(json!({ "total": total, "offset": offset, "hasMore": more, "sections": found }))))
         }
         "forge_docs_read" => {
-            let doc =
-                arg_str(args, "doc").context("`doc` is required: one of agents, guide, ui, design, architecture")?;
-            let (name, summary, md) = DOCS.iter().find(|d| d.0 == doc).ok_or_else(|| {
-                anyhow!("Unknown doc \"{doc}\". Available: {}", DOCS.iter().map(|d| d.0).collect::<Vec<_>>().join(", "))
-            })?;
+            let doc = arg_str(args, "doc").context("`doc` is required, e.g. workflows")?;
+            let (name, summary, md) = document(doc)?;
             let all = sections(name, md);
             match arg_str(args, "section") {
                 None => {
@@ -471,12 +497,7 @@ async fn call_tool(name: &str, args: &Value) -> Result<Value> {
                     Ok(text_result(text, Some(json!({ "doc": name, "sections": outline }))))
                 }
                 Some(wanted) => {
-                    let w = wanted.to_lowercase();
-                    let found = all
-                        .iter()
-                        .find(|s| s.heading.to_lowercase() == w)
-                        .or_else(|| all.iter().find(|s| s.heading.to_lowercase().contains(&w)))
-                        .ok_or_else(|| anyhow!("No section \"{wanted}\" in {name}. Call forge_docs_read with only `doc` to see the outline."))?;
+                    let found = find_section(&all, wanted, name)?;
                     Ok(text_result(format!("## {}\n\n{}", found.heading, found.body.trim()), None))
                 }
             }
@@ -537,12 +558,12 @@ async fn call_tool(name: &str, args: &Value) -> Result<Value> {
                 .find(|t| t.0 == template)
                 .map(|t| t.2.iter().map(|f| f.0.to_string()).collect())
                 .unwrap_or_default();
-            let install = if template == "vanilla" { "" } else { "npm install, then " };
-            let text = format!(
-                "Created {dir} from the {template} template ({} files). Next: {install}`forge dev` in {dir}.",
-                files.len()
-            );
-            Ok(text_result(text, Some(json!({ "dir": dir, "template": template, "files": files }))))
+            let commands = scaffold::next_commands(template);
+            let text = format!("Created {dir} from the {template} template. Run in {dir}:\n{}", commands.join("\n"));
+            Ok(text_result(
+                text,
+                Some(json!({ "dir": dir, "template": template, "files": files, "nextCommands": commands })),
+            ))
         }
         "forge_routes" => {
             let project = project(args, Target::Server, Mode::Prod)?;
@@ -646,6 +667,11 @@ fn edit_distance(a: &str, b: &str) -> usize {
 // ---- prompts ----
 
 const PROMPTS: &[(&str, &str, &str)] = &[
+    (
+        "forge_build_catalog",
+        "Customize an offline catalog by editing one JSON file",
+        "Make this offline catalog: {idea}\nCall forge_new with template pocket. Read app/catalog.json and change only its title and records. Use catalog.schema.json for structured output when available. Check the title and categories against the request. Run forge_test. If a field fails validation, repair that field and test again. Call forge_build with target single-html. Open the result offline and verify search and filtering.",
+    ),
     (
         "forge_build_app",
         "Plan and build an application with Next.RS and forge:ui",

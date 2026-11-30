@@ -177,7 +177,9 @@ Every component accepts `className` and the native props of its element.
 | `Menu label items`, `Popover label`, `Tooltip content` | Menu items: `{ label, onSelect, href, icon, shortcut, disabled, danger }` or `{ separator: true }`. |
 | `CommandPalette open onOpenChange commands` | Pair with `useHotkey("mod+k", …)` and `useDisclosure()`. |
 
-**Fields**: `TextInput`, `Textarea`, `Select`, `Checkbox`, `Switch`, `RadioGroup name options`, `SegmentedControl name options`, `Slider showValue`. Each takes `label` (required), `description`, `error`.
+**Fields**: `TextInput`, `SearchInput value onValueChange clearLabel`, `Textarea`, `Select`, `Checkbox`, `Switch`, `RadioGroup name options`, `SegmentedControl name options`, `Slider showValue`. Each takes `label` (required), `description`, `error`.
+
+Use `SearchInput` for a query the page owns in state. Its native search field takes `name` for form submission. Typing, the clear button, and Escape on a nonempty field call `onValueChange`. The clear button appears when the query has text and returns focus to the field when activated.
 
 **Feedback and status**: `Alert tone title actions live`, `Badge tone dot`, `toast(message | { title, description, tone, duration })` with `<Toaster />` mounted once, `Dialog` / `Drawer` (`open`, `onOpenChange`, `title`, `footer`, `placement`, `size`), `Spinner`, `Skeleton lines`, `Progress label value`, `EmptyState title description action`.
 
@@ -206,11 +208,17 @@ const confirm = useDisclosure();
   This cannot be undone.
 </Dialog>
 
-// A table from loader data.
-<Table caption="Projects" rows={projects} rowKey={(p) => p.id} columns={[
-  { key: "name", header: "Name", sortable: true },
-  { key: "visitors", header: "Visitors", sortable: true, align: "end" },
-]} />
+// Filter a table from loader data and announce the number of matches.
+const [query, setQuery] = useState("");
+const matches = projects.filter((project) => project.name.toLowerCase().includes(query.trim().toLowerCase()));
+<Stack gap="sm">
+  <SearchInput label="Search projects" value={query} onValueChange={setQuery} />
+  <Text role="status" tone="muted">{matches.length} of {projects.length} projects</Text>
+  <Table caption="Projects" rows={matches} rowKey={(p) => p.id} empty="No projects match your search." columns={[
+    { key: "name", header: "Name", sortable: true },
+    { key: "visitors", header: "Visitors", sortable: true, align: "end" },
+  ]} />
+</Stack>
 
 // A game HUD over a canvas.
 <div style={{ position: "relative" }}>

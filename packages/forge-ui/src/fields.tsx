@@ -1,5 +1,7 @@
-import { useId, useState } from "react";
+import { useId, useImperativeHandle, useRef, useState } from "react";
 import type { ComponentPropsWithRef, ReactNode } from "react";
+import { Icon } from "./icon";
+import { IconButton } from "./primitives";
 
 export interface FieldContent {
   label: ReactNode;
@@ -57,6 +59,48 @@ export function TextInput({ id, label, description, error, className = "", ...pr
     <Field ids={ids} label={label} description={description} error={error} required={props.required}>
       <input {...props} id={ids.fieldId} className={`forge-ui-control ${className}`}
         aria-describedby={ids.describedBy} aria-invalid={ids.errorId ? true : props["aria-invalid"]} />
+    </Field>
+  );
+}
+
+export interface SearchInputProps extends Omit<TextInputProps, "type" | "value" | "defaultValue" | "onChange"> {
+  value: string;
+  /** Called when the user edits or clears the search. */
+  onValueChange: (value: string) => void;
+  /** Accessible name of the clear button. Defaults to "Clear search". */
+  clearLabel?: string;
+}
+
+/** A labeled search field that clears by button or Escape and keeps focus on the input. */
+export function SearchInput({
+  id, label, description, error, className = "", value, onValueChange, clearLabel = "Clear search", onKeyDown, ref, ...props
+}: SearchInputProps) {
+  const ids = useField(id, props["aria-describedby"], description, error);
+  const input = useRef<HTMLInputElement>(null);
+  useImperativeHandle(ref, () => input.current!, []);
+  const canClear = value.length > 0 && !props.disabled && !props.readOnly;
+
+  return (
+    <Field ids={ids} label={label} description={description} error={error} required={props.required}>
+      <div className="forge-ui-search">
+        <input {...props} ref={input} type="search" value={value} id={ids.fieldId} className={`forge-ui-control ${className}`}
+          aria-describedby={ids.describedBy} aria-invalid={ids.errorId ? true : props["aria-invalid"]}
+          onChange={(event) => onValueChange(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            onKeyDown?.(event);
+            if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || !canClear) return;
+            event.preventDefault();
+            event.stopPropagation();
+            onValueChange("");
+          }} />
+        <Icon name="search" className="forge-ui-search-icon" />
+        {canClear && (
+          <IconButton label={clearLabel} className="forge-ui-search-clear" onClick={() => {
+            input.current?.focus();
+            onValueChange("");
+          }}><Icon name="x" /></IconButton>
+        )}
+      </div>
     </Field>
   );
 }

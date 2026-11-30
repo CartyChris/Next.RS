@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-11-29 — Offline catalogs, native notes and procedural assets
+
+- Added the dependency-free `pocket` template. Its JSON Schema, field-level validation and searchable catalog let a model customize one data file and build a standalone HTML app.
+- Added the `native` desktop template with a React view, Tauri commands and local SQLite persistence. Its browser preview runs from the same frontend.
+- Added short workflow sections to the CLI and MCP, plus shared template-specific startup commands. Use `forge docs --read workflows --outline` to pick a task.
+- Added `SearchInput` to Forge UI and wired it to the Relay services table with keyboard clearing and live result counts.
+- Model Lab now accepts user-defined lathe profiles, writes compact indices when the geometry permits, and redraws paused views only when needed.
+
 ## 2026-11-26 — Rust rendering and portable mesh authoring
 
 - Added `forge new --template models-rust`. A dependency-free Rust/WASM renderer drives WebGL2 through two browser imports. It draws one indexed mesh with lighting, wireframe, or surface-normal shading.

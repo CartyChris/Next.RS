@@ -4,6 +4,13 @@ Next.RS is a React framework in one binary, `forge`. It bundles, renders on the 
 
 ## Work loop
 
+For a short, task-specific starting point run `forge docs --read workflows --outline`,
+then `forge docs --read workflows --section "Pocket catalog"` (or a different heading).
+For an offline directory or asset shelf, scaffold `pocket`, edit only
+`app/catalog.json`, then run `forge test` and `forge build --target single-html`.
+For a desktop app with local Rust persistence, use `native` and its README.
+For a server with API routes, use `starter`.
+
 ```bash
 forge new my-app --template starter   # then: cd my-app && npm install
 forge dev                             # http://127.0.0.1:3000, rebuilds on save, errors show in the page

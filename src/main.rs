@@ -30,9 +30,8 @@ enum Command {
     /// Create a new project.
     New {
         dir: PathBuf,
-        /// starter (app shell on forge:ui), react (TSX), jsx, vanilla, three (three.js game), ai (streaming chat),
-        /// pixel (self-saving single file), arena (multiplayer + neural bots), models (Rust/WASM 3D models)
-        #[arg(long, short, default_value = "react")]
+        /// Project template. Use pocket for a single-file JSON catalog, or native for a desktop app.
+        #[arg(long, short, default_value = "react", value_parser = clap::builder::PossibleValuesParser::new(scaffold::TEMPLATES.iter().map(|entry| entry.0)))]
         template: String,
     },
     /// Development server with rebuild-on-save and live reload.
@@ -104,9 +103,15 @@ enum Command {
     Docs {
         /// Words to search for. Without a query, lists the documents.
         query: Vec<String>,
-        /// Print this whole document: agents, guide, ui, design, architecture.
+        /// Read one built-in document. Run `forge docs` for the list.
         #[arg(long)]
         read: Option<String>,
+        /// Show only the document's headings.
+        #[arg(long, requires = "read", conflicts_with = "section")]
+        outline: bool,
+        /// Print one heading and its text.
+        #[arg(long, requires = "read")]
+        section: Option<String>,
     },
     /// Find a `forge:ui` look (theme preset) from a description, or list them all.
     Themes {
@@ -207,14 +212,9 @@ async fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::New { dir, template } => {
             scaffold::create(&dir, &template)?;
-            println!("Created {} ({template}).\n\n  cd {}\n  npm install\n  forge dev\n", dir.display(), dir.display());
-            if template == "vanilla" {
-                println!("(The vanilla template has no npm dependencies; `npm install` is optional.)");
-            }
-            if matches!(template.as_str(), "models" | "models-rust" | "models-mixed") {
-                println!(
-                    "Rust models require Cargo and `rustup target add wasm32-unknown-unknown`. Use `npm ci` for the locked example dependencies."
-                );
+            println!("Created {} ({template}). Run in the new directory:\n", dir.display());
+            for command in scaffold::next_commands(&template) {
+                println!("  {command}");
             }
         }
         Command::Dev { root, port, host, target } => {
@@ -393,13 +393,20 @@ async fn run(cli: Cli) -> Result<()> {
             Some(port) => nextrs::mcp::serve_http(&host, port).await?,
             None => nextrs::mcp::serve_stdio().await?,
         },
-        Command::Docs { query, read } => {
+        Command::Docs { query, read, outline, section } => {
             if let Some(name) = read {
-                let doc = nextrs::mcp::DOCS.iter().find(|d| d.0 == name);
-                let doc = doc.with_context(|| {
-                    format!("unknown document `{name}`: try agents, guide, ui, design, architecture")
-                })?;
-                println!("{}", doc.2);
+                let (name, _, md) = nextrs::mcp::document(&name)?;
+                if let Some(heading) = section {
+                    let sections = nextrs::mcp::sections(name, md);
+                    let found = nextrs::mcp::find_section(&sections, &heading, name)?;
+                    println!("## {}\n\n{}", found.heading, found.body.trim());
+                } else if outline {
+                    for section in nextrs::mcp::sections(name, md) {
+                        println!("- {}", section.heading);
+                    }
+                } else {
+                    println!("{md}");
+                }
             } else if query.is_empty() {
                 for (name, about, _) in nextrs::mcp::DOCS {
                     println!("{name:<13} {about}");

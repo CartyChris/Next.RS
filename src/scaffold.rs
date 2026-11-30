@@ -36,6 +36,19 @@ type Files = &'static [(&'static str, &'static str)];
 
 pub const TEMPLATES: &[(&str, &str, Files)] = &[
     (
+        "pocket",
+        "Searchable single-file catalog: edit app/catalog.json, no npm dependencies",
+        files!("pocket": "README.md", "forge.config.json", "catalog.schema.json", "app/catalog.json", "app/catalog.css", "app/_catalog.js", "app/_catalog.test.js", "app/page.js"),
+    ),
+    (
+        "native",
+        "Desktop notes app: React frontend, Tauri 2 IPC and Rust/SQLite persistence, with a web preview",
+        files!("native": "README.md", "package.json", "package-lock.json", "forge.config.json", "tsconfig.json",
+            "app/_notes.ts", "app/notes.css", "app/page.tsx", "assets/app-icon.svg", "tests/native-checks.mjs",
+            "src-tauri/.gitignore", "src-tauri/Cargo.toml", "src-tauri/Cargo.lock", "src-tauri/build.rs",
+            "src-tauri/tauri.conf.json", "src-tauri/capabilities/notes.json", "src-tauri/src/main.rs", "src-tauri/src/lib.rs"),
+    ),
+    (
         "react",
         "React + TypeScript: layouts, loaders, streaming SSR, API route",
         files!("react": "package.json", "forge.config.json", "tsconfig.json", "app/globals.css", "app/layout.tsx", "app/page.tsx", "app/_lib/posts.ts", "app/blog/loader.ts", "app/blog/page.tsx", "app/blog/[slug]/loader.ts", "app/blog/[slug]/page.tsx", "app/slow/page.tsx", "app/not-found.tsx", "app/api/hello/route.ts"),
@@ -121,6 +134,19 @@ const AGENT_GUIDE: &str = include_str!("../docs/AGENT_GUIDE.md");
 /// Registers `forge mcp` for clients that read project-level MCP settings.
 const MCP_CONFIG: &str =
     "{\n  \"mcpServers\": {\n    \"forge\": { \"command\": \"forge\", \"args\": [\"mcp\"] }\n  }\n}\n";
+
+/// Commands shown after scaffolding, shared by CLI users and MCP clients.
+pub fn next_commands(template: &str) -> &'static [&'static str] {
+    match template {
+        "pocket" => &["forge test", "forge build --target single-html"],
+        "vanilla" => &["forge dev"],
+        "models" | "models-rust" | "models-mixed" => {
+            &["rustup target add wasm32-unknown-unknown", "npm ci", "forge dev"]
+        }
+        "native" => &["npm ci", "npm run desktop:dev"],
+        _ => &["npm install", "forge dev"],
+    }
+}
 
 pub fn create(dir: &Path, template: &str) -> Result<()> {
     let Some((_, _, files)) = TEMPLATES.iter().find(|(name, _, _)| *name == template) else {

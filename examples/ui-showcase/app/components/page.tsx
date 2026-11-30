@@ -3,7 +3,7 @@
 import {
   Accordion, Alert, Avatar, Badge, Bar, Breadcrumbs, Button, ButtonGroup, Card, CardContent, CardHeader,
   CardTitle, Code, Container, Drawer, EmptyState, Grid, Heading, Hud, HudSlot, Icon, IconButton, Image, Kbd,
-  Menu, PageHeader, Pagination, Popover, Progress, RadioGroup, Row, SegmentedControl, Select, Skeleton, Slider,
+  Menu, PageHeader, Pagination, Popover, Progress, RadioGroup, Row, SearchInput, SegmentedControl, Select, Skeleton, Slider,
   Spinner, Stack, Stat, Switch, Table, Text, TextInput, Theme, Toaster, Tooltip, getTheme, themes, toast,
   useDisclosure, type AccentPreset, type Column, type Density, type Radius,
 } from "forge:ui";
@@ -62,9 +62,13 @@ export default function Gallery() {
   const density = densityChoice || base.density || "comfortable";
   const [saving, setSaving] = useState(false);
   const [live, setLive] = useState(true);
+  const [serviceSearch, setServiceSearch] = useState("");
   const [page, setPage] = useState(1);
   const [health, setHealth] = useState(72);
   const drawer = useDisclosure();
+  const query = serviceSearch.trim().toLowerCase();
+  const visibleServices = services.filter(({ name, owner, status }) =>
+    [name, owner, status].some((text) => text.toLowerCase().includes(query)));
 
   return (
     <main className="relay-main" id="main">
@@ -177,7 +181,15 @@ export default function Gallery() {
               <Progress label="Rollout" value={64} showValue />
               <Progress label="Indexing" />
               <Skeleton lines={3} />
-              <Table caption="Services" columns={columns} rows={services} rowKey={(row) => row.name} striped />
+              <Stack gap="sm">
+                <div className="relay-service-filter">
+                  <SearchInput label="Search services" description="Filter by service, owner or status." clearLabel="Clear service search"
+                    value={serviceSearch} onValueChange={setServiceSearch} />
+                </div>
+                <Text role="status" size="sm" tone="muted">{visibleServices.length} of {services.length} services</Text>
+                <Table caption="Services" columns={columns} rows={visibleServices} rowKey={(row) => row.name}
+                  empty="No services match your search." striped />
+              </Stack>
               <Row justify="between">
                 <Text size="sm" tone="muted">Page {page} of 9</Text>
                 <Pagination page={page} pageCount={9} onPageChange={setPage} />

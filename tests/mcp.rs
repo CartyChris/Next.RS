@@ -116,6 +116,10 @@ fn mcp_session_over_stdio() {
     assert_eq!(structured["hasMore"], true);
     let (outline, structured, _) = s.tool("forge_docs_read", json!({ "doc": "ui" }));
     assert!(outline.contains("- Theme") && structured["sections"].as_array().unwrap().len() > 3, "{outline}");
+    let (card, _, error) = s.tool("forge_docs_read", json!({ "doc": "workflows", "section": "Pocket catalog" }));
+    assert!(!error && card.contains("app/catalog.json") && !card.contains("## Native notes"));
+    let (_, pocket, error) = s.tool("forge_new", json!({ "dir": "catalog", "template": "pocket" }));
+    assert!(!error && pocket["nextCommands"] == json!(["forge test", "forge build --target single-html"]));
     let (section, _, _) = s.tool("forge_docs_read", json!({ "doc": "design", "section": "what to avoid" }));
     assert!(section.contains("Emoji"), "{section}");
     let (models, _, is_error) =

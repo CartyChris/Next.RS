@@ -38,6 +38,50 @@ test("Python pawn passes the production mesh importer with outward triangle wind
   assert.notEqual(invoke("pawn", "--segments", "100000").status, 0);
 });
 
+test("a custom lathe recipe produces deterministic derivatives with matching bounds", async () => {
+  const path = join(dir, "knob.lathe.json");
+  await writeFile(path, JSON.stringify({
+    version: 1,
+    profile: [[0, 0], [0.22, 0], [0.25, 0.04], [0.25, 0.1], [0.2, 0.14], [0.1, 0.18], [0, 0.2]],
+  }));
+  const high = invoke("lathe", path, "--segments", "64");
+  const low = invoke("lathe", path, "--segments", "16");
+  assert.equal(high.status, 0, high.stderr);
+  assert.equal(low.status, 0, low.stderr);
+  const highMesh = parseMeshJson(JSON.parse(high.stdout));
+  const lowMesh = parseMeshJson(JSON.parse(low.stdout));
+  assert.equal(highMesh.triangleCount, lowMesh.triangleCount * 4);
+  assert.deepEqual(highMesh.bounds, lowMesh.bounds);
+  assert.deepEqual(highMesh.bounds, { min: [-0.25, 0, -0.25], max: [0.25, Math.fround(0.2), 0.25] });
+  assert.equal(invoke("lathe", path, "--segments", "16").stdout, low.stdout);
+});
+
+test("invalid lathe profiles preserve existing output and the source recipe", async () => {
+  const path = join(dir, "invalid.lathe.json");
+  const output = join(dir, "existing.mesh.json");
+  await writeFile(output, "keep");
+  for (const profile of [
+    [[0, 0], ["0.25", 0.5], [0, 1]],
+    [[0, 0], [0.25, 0.5], [0, 0.6], [0, 1]],
+    [[0, 0], [0.25, 0.5], [0.5, 0.4], [0, 1]],
+    [[0, 0], [0.25, 0.5], [0.25000000001, 0.5], [0, 1]],
+    [[0, 0], [0.5, 0.5], [0.25, 0.5], [0.5, 0.5], [0, 1]],
+    [[0, 0.5], [0.25, 0.8], [0, 1]],
+  ]) {
+    const recipe = JSON.stringify({ version: 1, profile });
+    await writeFile(path, recipe);
+    const result = invoke("lathe", path, "-o", output);
+    assert.notEqual(result.status, 0, recipe);
+    assert.match(result.stderr, /profile/i);
+    assert.equal(await readFile(output, "utf8"), "keep");
+    assert.equal(await readFile(path, "utf8"), recipe);
+  }
+  const recipe = '{"version":1,"profile":[[0,0],[0.25,0.5],[0,1]]}';
+  await writeFile(path, recipe);
+  assert.notEqual(invoke("lathe", path, "-o", path).status, 0);
+  assert.equal(await readFile(path, "utf8"), recipe);
+});
+
 const vertices = "v 0 0 0\nv 1 0 0\nv 0 1 0\n";
 test("OBJ preserves indexed UV seams and handles normals and relative references", async () => {
   const path = join(dir, "seams.obj"), out = join(dir, "seams.mesh.json");

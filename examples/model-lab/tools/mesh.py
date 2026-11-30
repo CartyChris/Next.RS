@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build one indexed, Y-up mesh for either Model Lab renderer. Pawn and OBJ use the standard library."""
+"""Build one indexed, Y-up mesh for either Model Lab renderer."""
 
 import argparse
 import json
@@ -36,8 +36,6 @@ def unit(vector):
 
 
 def pawn(segments):
-    if not 8 <= segments <= 128:
-        raise ValueError("--segments must be between 8 and 128")
     # Radius, height: foot, plinth, tapered stem, collar and rounded head.
     profile = [
         (0, 0), (.45, 0), (.50, .05), (.50, .12), (.46, .17), (.39, .20),
@@ -46,6 +44,12 @@ def pawn(segments):
         (.14, .97), (.20, 1.03), (.24, 1.11), (.25, 1.18),
         (.23, 1.27), (.17, 1.35), (.09, 1.40), (0, 1.42),
     ]
+    return lathe(profile, segments)
+
+
+def lathe(profile, segments):
+    if not 8 <= segments <= 128:
+        raise ValueError("--segments must be between 8 and 128")
     mesh = empty_mesh()
     bottom = add_vertex(mesh, (0, 0, 0), (0, -1, 0), (.5, 0))
     rings = []
@@ -81,6 +85,52 @@ def f32(token):
     if not math.isfinite(value):
         raise ValueError("coordinate must be a finite float32")
     return value
+
+
+def lathe_recipe(path, segments):
+    if segments % 4:
+        raise ValueError("--segments must be a multiple of four to keep bounds consistent across detail levels")
+    with path.open("rb") as source:
+        data = source.read(32 * 1024 + 1)
+    if len(data) > 32 * 1024:
+        raise ValueError("lathe recipe exceeds 32 KiB")
+    try:
+        recipe = json.loads(data.decode("utf-8-sig"))
+    except RecursionError:
+        raise ValueError("lathe recipe is nested too deeply") from None
+    if not isinstance(recipe, dict) or type(recipe.get("version")) is not int or recipe["version"] != 1:
+        raise ValueError("expected lathe recipe version 1")
+    points = recipe.get("profile")
+    if not isinstance(points, list) or not 3 <= len(points) <= 256:
+        raise ValueError("lathe profile requires 3–256 [radius, height] pairs")
+    profile = []
+    for point in points:
+        if not isinstance(point, list) or len(point) != 2 or any(type(value) not in (int, float) for value in point):
+            raise ValueError("lathe profile requires numeric [radius, height] pairs")
+        profile.append(tuple(f32(value) for value in point))
+    if profile[0] != (0, 0) or profile[-1][0] != 0 or profile[-1][1] <= 0:
+        raise ValueError("lathe profile must start at [0, 0] and end at radius zero above the base")
+    if any(radius <= 0 for radius, _ in profile[1:-1]):
+        raise ValueError("lathe profile interior radii must be positive")
+    for (radius, height), (next_radius, next_height) in zip(profile, profile[1:]):
+        if next_height < height or (next_radius, next_height) == (radius, height):
+            raise ValueError("lathe profile must rise from the base without repeated points")
+    for (left_radius, left_height), (radius, height), (right_radius, right_height) in zip(profile, profile[1:], profile[2:]):
+        if left_height == height == right_height and (radius - left_radius) * (right_radius - radius) < 0:
+            raise ValueError("lathe profile cannot double back along a flat ring")
+    mesh = lathe(profile, segments)
+    # A valid source profile can still collapse if tiny radii round to the same
+    # tessellated point in float32. Check the browser's actual geometry.
+    positions = mesh["positions"]
+    vertices = [tuple(map(f32, positions[i:i + 3])) for i in range(0, len(positions), 3)]
+    indices = mesh["indices"]
+    try:
+        for i in range(0, len(indices), 3):
+            a, b, c = indices[i:i + 3]
+            face_normal(vertices[a], vertices[b], vertices[c])
+    except ValueError:
+        raise ValueError("lathe profile produces a degenerate triangle after float32 rounding") from None
+    return mesh
 
 
 def index(token, count):
@@ -157,6 +207,9 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     make = commands.add_parser("pawn", help="generate a lathed chess pawn")
     make.add_argument("--segments", type=int, default=32)
+    revolve = commands.add_parser("lathe", help="rotate a version-1 JSON profile around the Y axis")
+    revolve.add_argument("input", type=Path)
+    revolve.add_argument("--segments", type=int, default=32, help="angular segments, a multiple of four (default: 32)")
     convert = commands.add_parser(
         "obj", help="convert a triangulated OBJ",
         description="One Y-up mesh. Export triangles with optional UVs and normals. "
@@ -170,7 +223,7 @@ def main():
                     "float32 positions and normals, and optional float32 UVs. Materials and images are discarded.",
     )
     binary.add_argument("input", type=Path)
-    for command in (make, convert, binary):
+    for command in (make, revolve, convert, binary):
         command.add_argument("-o", "--output", type=Path, help="write .mesh.json (default: stdout)")
     args = parser.parse_args()
     try:
@@ -181,6 +234,8 @@ def main():
             mesh = read_glb(args.input, MAX_BYTES, MAX_RECORDS)
         elif args.command == "obj":
             mesh = obj(args.input)
+        elif args.command == "lathe":
+            mesh = lathe_recipe(args.input, args.segments)
         else:
             mesh = pawn(args.segments)
         payload = json.dumps(mesh, separators=(",", ":"), allow_nan=False) + "\n"
