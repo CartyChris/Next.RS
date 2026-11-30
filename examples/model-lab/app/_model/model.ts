@@ -122,9 +122,10 @@ export async function openEditor(
   canvas.dataset.renderer = backend;
   canvas.dataset.wasm = "rust";
   let disposed = false;
-  let rotation = 0, revision = 0, frames = 0;
+  let rotation = 0, revision = 0, renderedRevision = 0, frames = 0;
   let { paused, wireframe = false, normals = false } = options;
   let current: { mesh: MeshData; material: GlbOptions } | undefined;
+  let size: { width: number; height: number; dpr: number; pending: boolean } | undefined;
   let stopFit: FitDisposer | undefined;
   let stopLoop: (() => void) | undefined;
   let pendingFrame: number | undefined;
@@ -140,9 +141,8 @@ export async function openEditor(
     if (disposed) throw new Error("Model view has been disposed.");
     graphics.setMesh(mesh, material, scale);
     current = { mesh, material };
+    revision++;
     reset();
-    canvas.dataset.modelRevision = String(++revision);
-    canvas.dataset.meshValid = "true";
     onStats({
       vertices: mesh.vertexCount, triangles: mesh.triangleCount, memoryBytes: generator.memoryBytes,
       bounds: mesh.bounds, backend, fallbackReason, generationMs,
@@ -206,8 +206,21 @@ export async function openEditor(
     canvas.remove();
   };
   const draw = () => {
+    // Resizing clears the backing buffer. Resize and redraw in the same frame
+    // so a paused canvas keeps its previous image until the new frame is ready.
+    if (size?.pending) {
+      const { width, height, dpr } = size;
+      graphics.resize(width, height, dpr);
+      canvas.dataset.dpr = String(dpr);
+      size.pending = false;
+    }
     graphics.draw(rotation, wireframe, normals);
     canvas.dataset.frames = String(++frames);
+    if (renderedRevision !== revision) {
+      renderedRevision = revision;
+      canvas.dataset.modelRevision = String(revision);
+      canvas.dataset.meshValid = "true";
+    }
   };
   const drawSafely = (animated: boolean) => {
     try {
@@ -252,8 +265,8 @@ export async function openEditor(
     document.addEventListener("visibilitychange", visibility);
     if (backend === "rust-webgl2") canvas.addEventListener("webglcontextlost", contextLost);
     stopFit = fit(canvas, (width, height, dpr) => {
-      graphics.resize(width, height, dpr);
-      canvas.dataset.dpr = String(dpr);
+      if (size?.width === width && size.height === height && size.dpr === dpr) return;
+      size = { width, height, dpr, pending: true };
       requestRedraw?.();
     }, { maxDpr: () => quality.dpr });
     const source = options.source ?? { kind: "procedural", parameters: initialParameters };

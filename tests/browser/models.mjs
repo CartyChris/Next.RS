@@ -501,8 +501,22 @@ async function desktopModel(url) {
     await page.locator("#model-seed").fill("");
     const revision = Number(await page.locator("#model-canvas").getAttribute("data-model-revision"));
     await page.locator("#model-kind").selectOption("sphere");
+    await page.locator("#model-regenerate").evaluate((button) => {
+      button.addEventListener("click", () => {
+        const canvas = document.querySelector("#model-canvas");
+        const before = Number(canvas.dataset.frames);
+        const observer = new MutationObserver(() => {
+          window.__modelRevisionFrame = { before, published: Number(canvas.dataset.frames) };
+          observer.disconnect();
+        });
+        observer.observe(canvas, { attributes: true, attributeFilter: ["data-model-revision"] });
+      }, { capture: true, once: true });
+    });
     await page.locator("#model-regenerate").click();
-    await page.waitForFunction((previous) => Number(document.querySelector("#model-canvas").dataset.modelRevision) > previous, revision);
+    const frame = await page.waitForFunction((previous) =>
+      Number(document.querySelector("#model-canvas").dataset.modelRevision) > previous && window.__modelRevisionFrame, revision)
+      .then((result) => result.jsonValue());
+    assert.ok(frame.published > frame.before, "the paused mesh revision is reported after drawing its first frame");
     assert.ok((await exportedModel(page, "sphere-after-empty-seed.glb")).vertices > 3, "unseeded generation recovers from an empty seed");
     const solid = await canvasImage(page, "desktop-solid.png");
     await page.locator("#model-normals").check();
@@ -515,9 +529,17 @@ async function desktopModel(url) {
     const visibility = await lifecycleCheck(page, "#model-canvas");
     assert.equal(visibility.whileHidden, visibility.before); assert.ok(visibility.resumed > visibility.whileHidden);
     const resizedFrames = await pausedFrameCount(page);
+    await page.locator("#model-canvas").evaluate((canvas) => {
+      const observer = new MutationObserver(() => {
+        window.__resizedFrame = Number(canvas.dataset.frames);
+        observer.disconnect();
+      });
+      observer.observe(canvas, { attributes: true, attributeFilter: ["width", "height"] });
+    });
     await page.setViewportSize({ width: 760, height: 650 });
     await page.waitForFunction((old) => document.querySelector("#model-canvas").clientWidth !== old, dimensions.cssWidth);
     await page.waitForFunction((old) => Number(document.querySelector("#model-canvas").dataset.frames) > old, resizedFrames);
+    assert.ok(await page.evaluate(() => window.__resizedFrame) > resizedFrames, "a backing-buffer resize and redraw complete in the same frame");
     assert.ok(await page.locator("#model-canvas").evaluate((canvas) => canvas.width >= canvas.clientWidth * 0.7 && canvas.height > 0));
     await page.locator("#model-pause").click();
     const resumedFrames = Number(await page.locator("#model-canvas").getAttribute("data-frames"));
