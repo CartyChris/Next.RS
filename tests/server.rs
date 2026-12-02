@@ -123,6 +123,56 @@ async fn page_cache_revalidate_and_invalidate() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn page_cache_never_shares_a_visitors_credentials_or_nonce() {
+    let who = "export function loader({ request: r }) {\n  const h = (k) => r.headers.get(k) ?? 'none';\n  return { cookie: h('cookie'), auth: h('authorization'), lang: h('accept-language') };\n}";
+    let show = "export const render = ({ data }) => `<p id=who>${data.cookie}|${data.auth}|${data.lang}</p>`;";
+    let root = project(
+        "cache-private",
+        &[
+            ("app/loader.js", who),
+            ("app/page.js", &format!("export const revalidate = 60;\n{show}")),
+            ("app/me/loader.js", who),
+            ("app/me/page.js", show),
+            ("forge.config.json", r#"{"server":{"workers":1}}"#),
+        ],
+    );
+    let app = serve(&root).await;
+    let alice = [("cookie", "session=alice"), ("authorization", "Bearer alice-token"), ("accept-language", "de")];
+    let nonce_of = |r: &Res| {
+        let csp = r.headers["content-security-policy"].to_str().unwrap().to_string();
+        csp.split("'nonce-").nth(1).unwrap().split('\'').next().unwrap().to_string()
+    };
+
+    let first = request(&app, Method::GET, "/", &alice, "").await;
+    assert_eq!(first.headers["x-forge-cache"], "MISS");
+    assert!(first.body.contains("<p id=who>none|none|none</p>"), "rendered without credentials: {}", first.body);
+    assert!(!first.body.contains("alice"));
+
+    let bob = request(&app, Method::GET, "/", &[("cookie", "session=bob")], "").await;
+    let carol = get(&app, "/").await;
+    for hit in [&bob, &carol] {
+        assert_eq!(hit.headers["x-forge-cache"], "HIT");
+        assert!(!hit.body.contains("alice") && !hit.body.contains("bob"), "{}", hit.body);
+        assert!(hit.body.contains("<p id=who>none|none|none</p>"));
+    }
+    let nonces = [nonce_of(&first), nonce_of(&bob), nonce_of(&carol)];
+    assert!(nonces[0] != nonces[1] && nonces[1] != nonces[2] && nonces[0] != nonces[2], "{nonces:?}");
+    for (res, n) in [(&bob, &nonces[0]), (&carol, &nonces[0]), (&carol, &nonces[1])] {
+        assert!(!res.body.contains(n.as_str()), "a cached hit replays another response's nonce");
+    }
+
+    // Client navigation to the shared page sees the same anonymous loader data.
+    let data = request(&app, Method::GET, "/_forge/data?path=/", &alice, "").await;
+    assert!(data.body.contains(r#""cookie":"none""#) && !data.body.contains("alice"), "{}", data.body);
+
+    // Pages without `revalidate` still see the visitor's own cookies and sign-in.
+    let me = request(&app, Method::GET, "/me", &alice, "").await;
+    assert!(me.body.contains("<p id=who>session=alice|Bearer alice-token|de</p>"), "{}", me.body);
+    assert!(me.headers.get("x-forge-cache").is_none());
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn client_only_pages_are_not_evaluated_on_the_server() {
     let root = project(
         "csr",
