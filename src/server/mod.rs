@@ -216,18 +216,37 @@ impl PageCache {
         }
         entries.insert(key, page);
     }
-    /// `"/blog/x"` drops that path (any query), `"/blog/*"` a subtree, `"*"` everything.
+    /// `"/blog/x"` drops that path (any query, any origin), `"/blog/*"` a subtree, `"*"` everything.
     fn invalidate(&self, key: &str) {
         let mut entries = self.entries.lock().unwrap();
         self.epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         if key == "*" {
             entries.clear();
         } else if let Some(prefix) = key.strip_suffix("/*") {
-            entries.retain(|k, _| !(k.starts_with(prefix) && k[prefix.len()..].starts_with(['/', '?'])) && k != prefix);
+            entries.retain(|k, _| {
+                let p = key_path(k);
+                !(p.starts_with(prefix) && p[prefix.len()..].starts_with(['/', '?'])) && p != prefix
+            });
         } else if key.starts_with('/') {
-            entries.retain(|k, _| k.split('?').next() != Some(key));
+            entries.retain(|k, _| key_path(k).split('?').next() != Some(key));
         }
     }
+}
+
+/// A cached page's key: path and query, then a NUL (which a URI can't contain), then the
+/// origin the page was rendered for. The origin is part of the key because the page sees the
+/// `Host` header (absolute URLs, canonical links): a request with a forged `Host` must not
+/// write a page that visitors of the real host are then served.
+fn page_key(uri: &Uri, headers: &HeaderMap) -> String {
+    let pq = uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("localhost");
+    let proto = headers.get("x-forwarded-proto").and_then(|h| h.to_str().ok()).unwrap_or("http");
+    format!("{pq}\0{}://{}", proto.to_ascii_lowercase(), host.to_ascii_lowercase())
+}
+
+/// The path-and-query part of a [`page_key`].
+fn key_path(key: &str) -> &str {
+    key.split('\0').next().unwrap_or(key)
 }
 
 enum Current {
@@ -557,7 +576,7 @@ async fn render_page(
 }
 
 async fn page(app: &Arc<App>, route: &RouteEntry, params: routes::Params, req: Parts, dev: bool) -> Response {
-    let key = req.uri.path_and_query().map(|p| p.to_string()).unwrap_or_default();
+    let key = page_key(&req.uri, &req.headers);
     let shared = route.revalidate.is_some();
     let cacheable = shared && !dev;
     let render_headers = if shared { shared_page_headers(&req.headers) } else { req.headers.clone() };
@@ -847,6 +866,35 @@ mod tests {
         assert!(c.get("/blog/a").is_none());
         c.put("/blog/a".into(), page("fresh"), c.epoch());
         assert!(c.get("/blog/a").is_some());
+    }
+
+    #[test]
+    fn page_keys_separate_origins_and_invalidate_across_them() {
+        let key = |uri: &str, host: &str, proto: Option<&str>| {
+            let mut h = HeaderMap::new();
+            h.insert(header::HOST, HeaderValue::from_str(host).unwrap());
+            if let Some(p) = proto {
+                h.insert("x-forwarded-proto", HeaderValue::from_str(p).unwrap());
+            }
+            page_key(&uri.parse().unwrap(), &h)
+        };
+        let real = key("/blog/a?x=1", "example.com", Some("https"));
+        let forged = key("/blog/a?x=1", "evil.example", Some("https"));
+        assert_ne!(real, forged);
+        assert_ne!(real, key("/blog/a?x=1", "example.com", None), "http and https are separate pages");
+        assert_eq!(real, key("/blog/a?x=1", "EXAMPLE.com", Some("HTTPS")), "origins compare case-insensitively");
+        assert_eq!(key_path(&real), "/blog/a?x=1");
+
+        let c = PageCache::new(10);
+        for k in [&real, &forged, &key("/blog", "example.com", None), &key("/blogger", "example.com", None)] {
+            c.put(k.clone(), page(k), c.epoch());
+        }
+        c.invalidate("/blog/a");
+        assert!(c.get(&real).is_none() && c.get(&forged).is_none(), "a path is dropped for every origin");
+        assert!(c.get(&key("/blog", "example.com", None)).is_some());
+        c.invalidate("/blog/*");
+        assert!(c.get(&key("/blog", "example.com", None)).is_none());
+        assert!(c.get(&key("/blogger", "example.com", None)).is_some());
     }
 
     #[test]

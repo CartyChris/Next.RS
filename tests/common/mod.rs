@@ -99,7 +99,10 @@ pub struct Res {
 }
 
 pub async fn request(router: &Router, method: Method, uri: &str, headers: &[(&str, &str)], body: &str) -> Res {
-    let mut req = Request::builder().method(method).uri(uri).header("host", "localhost");
+    let mut req = Request::builder().method(method).uri(uri);
+    if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
+        req = req.header("host", "localhost");
+    }
     for (k, v) in headers {
         req = req.header(*k, *v);
     }

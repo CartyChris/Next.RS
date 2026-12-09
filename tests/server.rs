@@ -173,6 +173,31 @@ async fn page_cache_never_shares_a_visitors_credentials_or_nonce() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn page_cache_is_not_poisoned_by_a_forged_host() {
+    let root = project(
+        "cache-host",
+        &[
+            ("app/loader.js", "export const loader = ({ url }) => ({ origin: url.origin });"),
+            (
+                "app/page.js",
+                "export const revalidate = 60;\nexport const render = ({ data }) => `<a id=home href=\"${data.origin}/\">home</a>`;",
+            ),
+            ("forge.config.json", r#"{"server":{"workers":1}}"#),
+        ],
+    );
+    let app = serve(&root).await;
+    let forged = request(&app, Method::GET, "/", &[("host", "evil.example")], "").await;
+    assert_eq!(forged.headers["x-forge-cache"], "MISS");
+    assert!(forged.body.contains("http://evil.example/"), "{}", forged.body);
+
+    let real = get(&app, "/").await;
+    assert_eq!(real.headers["x-forge-cache"], "MISS", "a forged Host renders into its own cache entry");
+    assert!(real.body.contains("http://localhost/") && !real.body.contains("evil"), "{}", real.body);
+    assert_eq!(get(&app, "/").await.headers["x-forge-cache"], "HIT");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn client_only_pages_are_not_evaluated_on_the_server() {
     let root = project(
         "csr",
