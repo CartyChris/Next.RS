@@ -112,6 +112,17 @@ async function pause(page) {
   await delay(150); // Let camera damping settle before comparing geometry.
 }
 
+async function frameCount(page) {
+  return Number(await page.locator("#model-canvas").getAttribute("data-frames"));
+}
+
+// A paused preview redraws on the next animation frame after an input or
+// option change. Screenshot only after that frame has been submitted, so a
+// capture can never race the requestAnimationFrame that applies the change.
+async function redrawnSince(page, frames) {
+  await page.waitForFunction((old) => Number(document.querySelector("#model-canvas")?.dataset.frames) > old, frames);
+}
+
 async function pausedFrameCount(page, settleTimeoutMs = 5000) {
   const canvas = page.locator("#model-canvas");
   // Pausing and initial layout can both queue one last redraw. Wait for a
@@ -472,6 +483,7 @@ async function desktopModel(url) {
     await page.mouse.down();
     await page.mouse.move(x + 60, y + 20, { steps: 8 });
     await page.mouse.up();
+    await redrawnSince(page, idleFrames);
     const orbited = await canvasImage(page, "desktop-orbit.png");
     assert.notEqual(initial.hash, orbited.hash, "dragging orbits the paused torus");
     await page.locator("#model-reset").click();
@@ -519,11 +531,17 @@ async function desktopModel(url) {
     assert.ok(frame.published > frame.before, "the paused mesh revision is reported after drawing its first frame");
     assert.ok((await exportedModel(page, "sphere-after-empty-seed.glb")).vertices > 3, "unseeded generation recovers from an empty seed");
     const solid = await canvasImage(page, "desktop-solid.png");
+    let frames = await frameCount(page);
     await page.locator("#model-normals").check();
+    await redrawnSince(page, frames);
     const normals = await canvasImage(page, "desktop-normals.png");
     assert.notEqual(solid.hash, normals.hash, "normal shading changes the rendered surface");
+    frames = await frameCount(page);
     await page.locator("#model-normals").uncheck();
+    await redrawnSince(page, frames);
+    frames = await frameCount(page);
     await page.locator("#model-wireframe").check();
+    await redrawnSince(page, frames);
     const wireframe = await canvasImage(page, "desktop-wireframe.png");
     assert.notEqual(solid.hash, wireframe.hash, "wireframe changes the rendered surface");
     const visibility = await lifecycleCheck(page, "#model-canvas");
@@ -588,23 +606,29 @@ async function mobileModel(url) {
       });
       const box = await page.locator("#model-canvas").boundingBox();
       const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      const beforePinch = await frameCount(page);
       for (const [event, spread] of [["touchStart", 20], ["touchMove", 34], ["touchMove", 54], ["touchEnd", 0]]) {
         const points = spread ? [{ x: x - spread, y, id: 1 }, { x: x + spread, y, id: 2 }] : [];
         await session.send("Input.dispatchTouchEvent", { type: event, touchPoints: points });
       }
       await session.detach();
       assert.equal(await page.evaluate(() => window.__pinchContacts), 2, "two simultaneous browser touch contacts reached the model canvas");
+      await redrawnSince(page, beforePinch);
       const pinched = await canvasImage(page, "mobile-pinch.png");
       assert.notEqual(before.hash, pinched.hash, "two-finger pinch changes the paused camera");
       await page.locator("#model-reset").tap();
     }
+    const beforeZoom = await frameCount(page);
     await page.locator("#model-zoom-in").tap();
     await delay(350);
+    await redrawnSince(page, beforeZoom);
     const after = await canvasImage(page, "mobile-after-zoom.png");
     assert.notEqual(before.hash, after.hash, "touch zoom changes the rendered view");
     await page.locator("#model-reset").tap();
+    const portraitFrames = await frameCount(page);
     await page.setViewportSize({ width: 820, height: 390 });
     await page.waitForFunction(() => document.querySelector("#model-canvas").clientWidth > 320);
+    await redrawnSince(page, portraitFrames);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "landscape layout does not overflow");
     await canvasImage(page, "mobile-landscape.png");
     assert.deepEqual(errors, []); assert.deepEqual(requests, []);
