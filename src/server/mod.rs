@@ -109,10 +109,80 @@ struct PageCache {
 #[derive(Clone)]
 struct CachedPage {
     status: u16,
-    body: Bytes,
-    csp: Option<String>,
+    /// The HTML cut at every occurrence of the nonce it was rendered with. A hit joins the
+    /// pieces with a fresh nonce, so no two responses share one.
+    body: Vec<Bytes>,
+    /// The CSP header cut the same way.
+    csp: Option<Vec<String>>,
     stored: Instant,
     ttl: Duration,
+}
+
+impl CachedPage {
+    fn new(status: u16, body: &Bytes, csp: Option<&str>, nonce: &str, ttl: Duration) -> Self {
+        Self {
+            status,
+            body: split_bytes(body, nonce.as_bytes()),
+            csp: csp.map(|c| c.split(nonce).map(str::to_string).collect()),
+            stored: Instant::now(),
+            ttl,
+        }
+    }
+
+    fn body(&self, nonce: &str) -> Bytes {
+        if let [only] = self.body.as_slice() {
+            return only.clone();
+        }
+        let len = self.body.iter().map(Bytes::len).sum::<usize>() + nonce.len() * (self.body.len() - 1);
+        let mut out = Vec::with_capacity(len);
+        for (i, piece) in self.body.iter().enumerate() {
+            if i > 0 {
+                out.extend_from_slice(nonce.as_bytes());
+            }
+            out.extend_from_slice(piece);
+        }
+        out.into()
+    }
+
+    fn csp(&self, nonce: &str) -> Option<String> {
+        self.csp.as_ref().map(|pieces| pieces.join(nonce))
+    }
+}
+
+/// `hay` cut at every occurrence of `needle` (which is dropped). Pieces share `hay`'s buffer.
+fn split_bytes(hay: &Bytes, needle: &[u8]) -> Vec<Bytes> {
+    let mut out = Vec::new();
+    let (mut start, mut i) = (0, 0);
+    if !needle.is_empty() {
+        while i + needle.len() <= hay.len() {
+            if &hay[i..i + needle.len()] == needle {
+                out.push(hay.slice(start..i));
+                i += needle.len();
+                start = i;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    out.push(hay.slice(start..));
+    out
+}
+
+/// The only request headers a `revalidate` page sees: what it needs to know its own URL.
+/// Its HTML is stored and served to every visitor, so it must not depend on who asked first:
+/// cookies, `Authorization`, language and the rest are dropped, in dev too so that a page
+/// that relies on them breaks there rather than leaking in production.
+const SHARED_PAGE_HEADERS: [&str; 2] = ["host", "x-forwarded-proto"];
+
+fn shared_page_headers(headers: &HeaderMap) -> HeaderMap {
+    let mut out = HeaderMap::new();
+    for name in SHARED_PAGE_HEADERS {
+        let name = HeaderName::from_static(name);
+        for v in headers.get_all(&name) {
+            out.append(name.clone(), v.clone());
+        }
+    }
+    out
 }
 
 impl PageCache {
@@ -146,18 +216,37 @@ impl PageCache {
         }
         entries.insert(key, page);
     }
-    /// `"/blog/x"` drops that path (any query), `"/blog/*"` a subtree, `"*"` everything.
+    /// `"/blog/x"` drops that path (any query, any origin), `"/blog/*"` a subtree, `"*"` everything.
     fn invalidate(&self, key: &str) {
         let mut entries = self.entries.lock().unwrap();
         self.epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         if key == "*" {
             entries.clear();
         } else if let Some(prefix) = key.strip_suffix("/*") {
-            entries.retain(|k, _| !(k.starts_with(prefix) && k[prefix.len()..].starts_with(['/', '?'])) && k != prefix);
+            entries.retain(|k, _| {
+                let p = key_path(k);
+                !(p.starts_with(prefix) && p[prefix.len()..].starts_with(['/', '?'])) && p != prefix
+            });
         } else if key.starts_with('/') {
-            entries.retain(|k, _| k.split('?').next() != Some(key));
+            entries.retain(|k, _| key_path(k).split('?').next() != Some(key));
         }
     }
+}
+
+/// A cached page's key: path and query, then a NUL (which a URI can't contain), then the
+/// origin the page was rendered for. The origin is part of the key because the page sees the
+/// `Host` header (absolute URLs, canonical links): a request with a forged `Host` must not
+/// write a page that visitors of the real host are then served.
+fn page_key(uri: &Uri, headers: &HeaderMap) -> String {
+    let pq = uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("localhost");
+    let proto = headers.get("x-forwarded-proto").and_then(|h| h.to_str().ok()).unwrap_or("http");
+    format!("{pq}\0{}://{}", proto.to_ascii_lowercase(), host.to_ascii_lowercase())
+}
+
+/// The path-and-query part of a [`page_key`].
+fn key_path(key: &str) -> &str {
+    key.split('\0').next().unwrap_or(key)
 }
 
 enum Current {
@@ -441,7 +530,7 @@ fn page_body(open: String, body: crate::runtime::Body) -> Body {
 }
 
 enum PageOut {
-    Html { status: StatusCode, body: Body, csp: Option<String> },
+    Html { status: StatusCode, body: Body, csp: Option<String>, nonce: String },
     Raw { status: StatusCode, body: Body, headers: Vec<(String, String)> },
 }
 
@@ -474,6 +563,7 @@ async fn render_page(
             status: StatusCode::from_u16(status).unwrap_or(StatusCode::OK),
             body: page_body(open, body),
             csp: html::csp(&app.project.config.security, &nonce, dev),
+            nonce,
         }),
         Ok(Rendered::Raw { builtin_not_found: true, .. }) => Err(Box::new(builtin_not_found())),
         Ok(Rendered::Raw { status, headers, body, .. }) => Ok(PageOut::Raw {
@@ -486,8 +576,10 @@ async fn render_page(
 }
 
 async fn page(app: &Arc<App>, route: &RouteEntry, params: routes::Params, req: Parts, dev: bool) -> Response {
-    let key = req.uri.path_and_query().map(|p| p.to_string()).unwrap_or_default();
-    let cacheable = route.revalidate.is_some() && !dev;
+    let key = page_key(&req.uri, &req.headers);
+    let shared = route.revalidate.is_some();
+    let cacheable = shared && !dev;
+    let render_headers = if shared { shared_page_headers(&req.headers) } else { req.headers.clone() };
     if cacheable {
         if let Some(hit) = app.pages.get(&key) {
             if hit.stored.elapsed() > hit.ttl {
@@ -495,15 +587,16 @@ async fn page(app: &Arc<App>, route: &RouteEntry, params: routes::Params, req: P
                     app.clone(),
                     route.clone(),
                     params.clone(),
-                    req.headers.clone(),
+                    render_headers,
                     req.uri.clone(),
                     key.clone(),
                 );
             }
+            let fresh = nonce();
             let mut r = html_response(
                 StatusCode::from_u16(hit.status).unwrap_or(StatusCode::OK),
-                Body::from(hit.body),
-                hit.csp.as_deref(),
+                Body::from(hit.body(&fresh)),
+                hit.csp(&fresh).as_deref(),
             );
             r.headers_mut().insert("x-forge-cache", HeaderValue::from_static("HIT"));
             return r;
@@ -511,20 +604,16 @@ async fn page(app: &Arc<App>, route: &RouteEntry, params: routes::Params, req: P
     }
     let stream = route.streaming && !cacheable && !is_bot(&req.headers);
     let epoch = app.pages.epoch();
-    match render_page(app, &route.id, &params, &req.uri, &req.headers, stream, dev).await {
+    match render_page(app, &route.id, &params, &req.uri, &render_headers, stream, dev).await {
         Err(resp) => *resp,
         Ok(PageOut::Raw { status, body, headers }) => raw_response(status, body, headers),
-        Ok(PageOut::Html { status, body, csp }) => {
+        Ok(PageOut::Html { status, body, csp, nonce }) => {
             if cacheable && status == StatusCode::OK {
                 let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
                     return text(StatusCode::INTERNAL_SERVER_ERROR, "render failed");
                 };
                 let ttl = Duration::from_secs_f64(route.revalidate.unwrap_or(0.0));
-                app.pages.put(
-                    key,
-                    CachedPage { status: 200, body: bytes.clone(), csp: csp.clone(), stored: Instant::now(), ttl },
-                    epoch,
-                );
+                app.pages.put(key, CachedPage::new(200, &bytes, csp.as_deref(), &nonce, ttl), epoch);
                 let mut r = html_response(status, Body::from(bytes), csp.as_deref());
                 r.headers_mut().insert("x-forge-cache", HeaderValue::from_static("MISS"));
                 return r;
@@ -534,6 +623,7 @@ async fn page(app: &Arc<App>, route: &RouteEntry, params: routes::Params, req: P
     }
 }
 
+/// `headers` must already be [`shared_page_headers`]: the result is served to everyone.
 fn refresh_in_background(
     app: Arc<App>,
     route: RouteEntry,
@@ -547,16 +637,12 @@ fn refresh_in_background(
     }
     tokio::spawn(async move {
         let epoch = app.pages.epoch();
-        if let Ok(PageOut::Html { status: StatusCode::OK, body, csp }) =
+        if let Ok(PageOut::Html { status: StatusCode::OK, body, csp, nonce }) =
             render_page(&app, &route.id, &params, &uri, &headers, false, false).await
         {
             if let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await {
                 let ttl = Duration::from_secs_f64(route.revalidate.unwrap_or(0.0));
-                app.pages.put(
-                    key.clone(),
-                    CachedPage { status: 200, body: bytes, csp, stored: Instant::now(), ttl },
-                    epoch,
-                );
+                app.pages.put(key.clone(), CachedPage::new(200, &bytes, csp.as_deref(), &nonce, ttl), epoch);
             }
         }
         app.pages.refreshing.lock().unwrap().remove(&key);
@@ -624,7 +710,13 @@ async fn data(app: &Arc<App>, req: Parts) -> Response {
     let host = req.headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("localhost");
     let proto = req.headers.get("x-forwarded-proto").and_then(|h| h.to_str().ok()).unwrap_or("http");
     let url = format!("{proto}://{host}{pathname}{}{search}", if search.is_empty() { "" } else { "?" });
-    let headers = header_list(&req.headers);
+    // A `revalidate` page's loader sees the same headers on client navigation as in the
+    // shared render, so the two can't disagree (or leak through hydration).
+    let headers = if route.revalidate.is_some() {
+        header_list(&shared_page_headers(&req.headers))
+    } else {
+        header_list(&req.headers)
+    };
     let request = render::Request {
         kind: "data",
         route: &route.id,
@@ -702,13 +794,53 @@ mod tests {
     use super::*;
 
     fn page(body: &str) -> CachedPage {
-        CachedPage {
-            status: 200,
-            body: Bytes::copy_from_slice(body.as_bytes()),
-            csp: None,
-            stored: Instant::now(),
-            ttl: Duration::from_secs(60),
-        }
+        CachedPage::new(200, &Bytes::copy_from_slice(body.as_bytes()), None, "n0nce", Duration::from_secs(60))
+    }
+
+    #[test]
+    fn cached_pages_get_a_fresh_nonce_per_hit() {
+        let old = nonce();
+        let html = format!(r#"<script nonce="{old}">a</script><p>x</p><script nonce="{old}">b</script>"#);
+        let csp = format!("script-src 'self' 'nonce-{old}'");
+        let c = CachedPage::new(200, &Bytes::from(html), Some(&csp), &old, Duration::from_secs(60));
+        let (a, b) = (nonce(), nonce());
+        let (body_a, body_b) = (c.body(&a), c.body(&b));
+        let (body_a, body_b) = (std::str::from_utf8(&body_a).unwrap(), std::str::from_utf8(&body_b).unwrap());
+        assert_eq!(body_a, format!(r#"<script nonce="{a}">a</script><p>x</p><script nonce="{a}">b</script>"#));
+        assert!(!body_a.contains(&old) && !body_b.contains(&old) && !body_b.contains(&a));
+        assert_eq!(c.csp(&b).unwrap(), format!("script-src 'self' 'nonce-{b}'"));
+        // A page without the nonce comes back unchanged.
+        assert_eq!(&page("<p>plain</p>").body(&a)[..], b"<p>plain</p>");
+    }
+
+    #[test]
+    fn split_bytes_edges() {
+        let s = |h: &str, n: &str| -> Vec<String> {
+            split_bytes(&Bytes::copy_from_slice(h.as_bytes()), n.as_bytes())
+                .iter()
+                .map(|b| String::from_utf8(b.to_vec()).unwrap())
+                .collect()
+        };
+        assert_eq!(s("abc", "zz"), ["abc"]);
+        assert_eq!(s("NabNcN", "N"), ["", "ab", "c", ""]);
+        assert_eq!(s("aNNNb", "NN"), ["a", "Nb"]);
+        assert_eq!(s("", "N"), [""]);
+        assert_eq!(s("abc", ""), ["abc"]);
+    }
+
+    #[test]
+    fn shared_pages_see_no_credentials() {
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, HeaderValue::from_static("example.com"));
+        h.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        h.insert(header::COOKIE, HeaderValue::from_static("session=alice"));
+        h.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer alice"));
+        h.insert(header::PROXY_AUTHORIZATION, HeaderValue::from_static("Basic x"));
+        h.insert(header::ACCEPT_LANGUAGE, HeaderValue::from_static("de"));
+        let shared = shared_page_headers(&h);
+        assert_eq!(shared.len(), 2);
+        assert_eq!(shared[header::HOST], "example.com");
+        assert_eq!(shared["x-forwarded-proto"], "https");
     }
 
     #[test]
@@ -734,6 +866,35 @@ mod tests {
         assert!(c.get("/blog/a").is_none());
         c.put("/blog/a".into(), page("fresh"), c.epoch());
         assert!(c.get("/blog/a").is_some());
+    }
+
+    #[test]
+    fn page_keys_separate_origins_and_invalidate_across_them() {
+        let key = |uri: &str, host: &str, proto: Option<&str>| {
+            let mut h = HeaderMap::new();
+            h.insert(header::HOST, HeaderValue::from_str(host).unwrap());
+            if let Some(p) = proto {
+                h.insert("x-forwarded-proto", HeaderValue::from_str(p).unwrap());
+            }
+            page_key(&uri.parse().unwrap(), &h)
+        };
+        let real = key("/blog/a?x=1", "example.com", Some("https"));
+        let forged = key("/blog/a?x=1", "evil.example", Some("https"));
+        assert_ne!(real, forged);
+        assert_ne!(real, key("/blog/a?x=1", "example.com", None), "http and https are separate pages");
+        assert_eq!(real, key("/blog/a?x=1", "EXAMPLE.com", Some("HTTPS")), "origins compare case-insensitively");
+        assert_eq!(key_path(&real), "/blog/a?x=1");
+
+        let c = PageCache::new(10);
+        for k in [&real, &forged, &key("/blog", "example.com", None), &key("/blogger", "example.com", None)] {
+            c.put(k.clone(), page(k), c.epoch());
+        }
+        c.invalidate("/blog/a");
+        assert!(c.get(&real).is_none() && c.get(&forged).is_none(), "a path is dropped for every origin");
+        assert!(c.get(&key("/blog", "example.com", None)).is_some());
+        c.invalidate("/blog/*");
+        assert!(c.get(&key("/blog", "example.com", None)).is_none());
+        assert!(c.get(&key("/blogger", "example.com", None)).is_some());
     }
 
     #[test]
