@@ -346,3 +346,65 @@ fn mcp_rattle_report_tool_is_read_only() {
     let _ = child.wait();
     assert_eq!(std::fs::read(dir.join("proofs/verdict.json")).unwrap(), before);
 }
+
+#[cfg(unix)]
+mod links {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    struct Panics;
+    impl Runner for Panics {
+        fn run(&self, _: &Path, _: &Path) -> anyhow::Result<RunStatus> {
+            panic!("must not run")
+        }
+    }
+
+    /// `input_digests` on another thread, so a read that would block (a FIFO) fails the test instead of hanging it.
+    fn digests(dir: &Path) -> anyhow::Result<rattle::InputDigests> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let dir = dir.to_path_buf();
+        std::thread::spawn(move || tx.send(rattle::input_digests(&dir)).ok());
+        rx.recv_timeout(std::time::Duration::from_secs(5)).expect("input_digests blocked")
+    }
+
+    #[test]
+    fn symlinked_input_roots_are_rejected() {
+        for root in ["src", "specs", "proofs"] {
+            let dir = initialized(&format!("link-root-{root}"));
+            let elsewhere = temp(&format!("link-target-{root}"));
+            std::fs::write(elsewhere.join("x.txt"), "outside").unwrap();
+            std::fs::remove_dir_all(dir.join(root)).unwrap();
+            symlink(&elsewhere, dir.join(root)).unwrap();
+            let err = format!("{:#}", digests(&dir).unwrap_err());
+            assert!(err.contains("symlink"), "{root}: {err}");
+        }
+    }
+
+    #[test]
+    fn only_regular_files_are_hashed() {
+        let dir = initialized("fifo");
+        let fifo = dir.join("specs/pipe");
+        assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+        let err = format!("{:#}", digests(&dir).unwrap_err());
+        assert!(err.contains("regular file"), "{err}");
+    }
+
+    #[test]
+    fn check_refuses_a_symlinked_run_log_or_proofs_dir() {
+        let dir = initialized("link-log");
+        let victim = temp("link-victim").join("keep.txt");
+        std::fs::write(&victim, "precious").unwrap();
+        symlink(&victim, dir.join("proofs/last-run.log")).unwrap();
+        let err = format!("{:#}", rattle::check(&dir, &ready(), &Panics).unwrap_err());
+        assert!(err.contains("symlink"), "{err}");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
+
+        let dir = initialized("link-proofs");
+        let elsewhere = temp("link-proofs-target");
+        std::fs::remove_dir_all(dir.join("proofs")).unwrap();
+        symlink(&elsewhere, dir.join("proofs")).unwrap();
+        let err = format!("{:#}", rattle::check(&dir, &ready(), &Panics).unwrap_err());
+        assert!(err.contains("symlink"), "{err}");
+        assert!(!elsewhere.join("last-run.log").exists());
+    }
+}

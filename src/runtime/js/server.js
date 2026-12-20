@@ -32,6 +32,8 @@ export function createServer({ routes, apis, notFound, renderers, dev, links = "
   const context = (req, signal, body) => {
     const url = new URL(req.url);
     const request = new Request(req.url, { method: req.method, headers: req.headers, body: body ?? null, signal });
+    // The TCP peer's IP (API and socket routes); null when unknown. Forwarded headers are never consulted.
+    Object.defineProperty(request, "remoteAddress", { value: req.remoteAddress ?? null, enumerable: true });
     return { params: req.params, url, searchParams: url.searchParams, request, signal, env };
   };
 

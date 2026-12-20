@@ -250,3 +250,42 @@ fn emscripten_faq_link_in_a_loader_warning_is_a_reference() {
     assert_eq!(i.runtime_urls(), 0);
     assert_eq!(i.urls.len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_inline_script_has_no_cr_and_its_hash_matches() {
+    let root = project(
+        "offline-crlf",
+        &[
+            (
+                "app/page.js",
+                "/*! Legal notice\r\n * line two\r * line three */\r\nexport function mount(el) {\r\n  el.textContent = `a\r\nb`;\r\n}\r\n",
+            ),
+            ("forge.config.json", r#"{"build":{"offline":true,"compress":false}}"#),
+        ],
+    );
+    build(&root, Target::SingleHtml).await.unwrap();
+    let html = read(&root, "dist/index.html");
+    assert!(!html.contains('\r'), "no CR may reach the file");
+    assert!(html.contains("/*! Legal notice\n"), "legal comment kept, LF-normalised");
+    let open = r#"<script type="module" id="__forge_app">"#;
+    let start = html.find(open).unwrap() + open.len();
+    let end = start + html[start..].find("</script>").unwrap();
+    let hash = base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(&html.as_bytes()[start..end]));
+    assert!(html.contains(&format!("'sha256-{hash}'")), "CSP hashes the text the file holds");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_build_rejects_a_nul_byte_in_the_app_script() {
+    let root = project(
+        "offline-nul",
+        &[
+            ("app/page.js", "/*! a\0b */\nexport function mount(el) { el.textContent = `a\0b`; }"),
+            ("forge.config.json", r#"{"build":{"offline":true,"compress":false}}"#),
+        ],
+    );
+    let err = format!("{:#}", build(&root, Target::SingleHtml).await.unwrap_err());
+    assert!(err.contains("NUL") && err.contains("offset"), "{err}");
+    assert!(!root.join("dist/index.html").exists());
+    std::fs::remove_dir_all(root).ok();
+}

@@ -423,6 +423,12 @@ interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
 
+/** Server-side requests carry the TCP peer's IP (API and socket routes; `null` when unknown).
+ *  It is never read from `x-forwarded-for`; trust a proxy header yourself only behind a proxy you run. */
+interface Request {
+  readonly remoteAddress?: string | null;
+}
+
 /** Context passed to `loader()` and API route handlers. */
 interface ForgeContext<P extends Record<string, string> = Record<string, string>> {
   params: P;

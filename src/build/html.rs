@@ -30,7 +30,18 @@ pub fn escape_html(s: &str) -> String {
 /// Make JS safe to inline in a `<script>` element: no `</script` (any case) and no `<!--`.
 /// Both rewrites are no-ops for the JS itself (`\/` and `\!` mean `/` and `!` in strings,
 /// templates and regexes, and the sequences cannot appear in code outside those).
+///
+/// CR LF and lone CR become LF first: the HTML parser does the same before the script runs
+/// (so a CSP hash of the file's text matches), JS template literals read both as LF, and a
+/// raw CR elsewhere is a line terminator either way.
 pub fn escape_inline_script(code: &str) -> String {
+    let normalized;
+    let code = if code.contains('\r') {
+        normalized = code.replace("\r\n", "\n").replace('\r', "\n");
+        normalized.as_str()
+    } else {
+        code
+    };
     let bytes = code.as_bytes();
     let mut out = String::with_capacity(code.len() + 16);
     let mut last = 0;
@@ -351,6 +362,7 @@ mod tests {
         assert_eq!(escape_inline_script("x='<!-- y'"), r"x='<\!-- y'");
         assert_eq!(escape_inline_script("if (a<b) c</scrip;"), "if (a<b) c</scrip;");
         assert_eq!(escape_inline_script("ünïcödé</script"), r"ünïcödé<\/script");
+        assert_eq!(escape_inline_script("/*! a\r\nb\rc */x=`\r\n`"), "/*! a\nb\nc */x=`\n`");
     }
 
     #[test]
@@ -393,6 +405,31 @@ mod tests {
         assert!(html.contains(r#"<div id="__forge_root"><main>hi</main></div>"#));
         assert!(html.contains(r"console.log('<\/script>')"));
         assert_eq!(html.matches("</script>").count(), 2);
+    }
+
+    #[test]
+    fn offline_csp_hashes_the_lf_normalised_script_the_file_holds() {
+        use base64::Engine as _;
+        use sha2::Digest as _;
+        let html = SingleFile {
+            lang: "en",
+            head_tags: String::new(),
+            css: "",
+            js: "/*! Legal\r\n * notice\r */\r\nconsole.log(`a\r\nb`)",
+            boot: "{}",
+            body: "",
+            compress: Compress::Off,
+            offline: true,
+            allow_eval: false,
+        }
+        .render();
+        assert!(!html.contains('\r'), "{html}");
+        let open = r#"<script type="module" id="__forge_app">"#;
+        let start = html.find(open).unwrap() + open.len();
+        let text = &html[start..start + html[start..].find("</script>").unwrap()];
+        assert_eq!(text, "/*! Legal\n * notice\n */\nconsole.log(`a\nb`)");
+        let hash = base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(text.as_bytes()));
+        assert!(html.contains(&format!("'sha256-{hash}'")));
     }
 
     /// The JS decoder, transcribed.

@@ -23,6 +23,13 @@
 - `examples/python-lab`: MicroPython (WASM) in a Worker inside one offline HTML file builds seeded three.js geometry and does the Python pre/post-processing around ONNX Runtime Web, with timeout/cancel by restarting the worker, bounded output and Python line numbers. Pyodide 314.0.8 evaluated (boots offline in Node) but not embedded: single-HTML builds only start classic workers.
 - `forge rattle doctor|init|check|report` (opt-in, Rattle rev 3237c14) and the read-only MCP tool `forge_rattle_report`. Templates are not checked against upstream and no proof has run; `check` exits 3 with NOT RUN when no Bazel/x86-64/AVX2 runner is present.
 - `forge inspect --allow <prefix>` and automatic use of a project's `build.offlineAllow`.
+- `examples/ai-studio`: opt-in Effect 4.2.1 workflow (bounded concurrency 2, per-item timeout, tagged errors, structured cancellation, versioned resumable checkpoint) on forge:ai's mock provider; it is the whole offline single-HTML build.
+- `examples/ai-studio`: LiveKit (livekit-client 2.26.3) connected voice page and `/api/livekit/token`, a 10-minute HS256 token behind a session check and a `studio-` room prefix. livekit-client stays out of the SSR and offline bundles.
+- Relay: `/api/docs` document API (passcode session cookie, If-Match/412 conflicts, 256 KB limit, version migration on read, per-client guessing brake) and a doc-sync client with an offline queue and a Keep mine / Use server banner; server build only.
+- Security: socket and API worker pinning uses the decoded, normalised path, so `%XX`, `//` and trailing-slash aliases share one worker (they could previously split a room or race an If-Match write).
+- `request.remoteAddress`: the TCP peer IP for API and socket routes; never read from forwarded headers.
+- Offline single-HTML: inline scripts are LF-normalised before hashing; a NUL byte fails the build with its offset. `forge inspect` counts comments inside strings only in template literals.
+- `forge rattle`: rejects symlinked input roots, non-regular files and a symlinked run log.
 
 ## 2026-11-29 — Offline catalogs, native notes and procedural assets
 

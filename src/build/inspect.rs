@@ -425,8 +425,9 @@ enum Lang {
 
 /// Byte ranges of comments: `/* */` and `//` in JavaScript, `/* */` in CSS, `<!-- -->` in markup.
 /// The JavaScript scanner skips strings, templates (with `${}` nesting) and regex literals, and
-/// also counts comments of code embedded in a string (a shader or stylesheet): `//` or `/*`
-/// at the start of the literal or after whitespace.
+/// also counts comments of code embedded in a template literal (a shader or stylesheet): `//`
+/// or `/*` at the start of the literal or after whitespace. `'…'` and `"…"` strings are plain
+/// data: a URL in them stays a runtime URL whatever precedes it.
 fn comment_ranges(text: &str, lang: Lang) -> Vec<(usize, usize)> {
     let b = text.as_bytes();
     let find = |from: usize, pat: &str| text[from..].find(pat).map_or(b.len(), |i| from + i + pat.len());
@@ -477,9 +478,7 @@ fn comment_ranges(text: &str, lang: Lang) -> Vec<(usize, usize)> {
                 }
                 match c {
                     b'"' | b'\'' => {
-                        let end = skip_quoted(b, i, c);
-                        embedded_comments(b, i + 1, end.saturating_sub(1).max(i + 1), &mut out);
-                        i = end;
+                        i = skip_quoted(b, i, c);
                         prev = c;
                         continue;
                     }
@@ -614,7 +613,7 @@ fn skip_regex(b: &[u8], mut i: usize) -> usize {
     b.len()
 }
 
-/// Comments of code held in a string literal's text `start..end`: `//` to the next newline
+/// Comments of code held in a template literal's text `start..end`: `//` to the next newline
 /// (raw or `\n`) and `/* */`, when the opener begins the text or follows whitespace.
 fn embedded_comments(b: &[u8], start: usize, end: usize, out: &mut Vec<(usize, usize)>) {
     let end = end.min(b.len());
@@ -775,7 +774,7 @@ mod tests {
     #[test]
     fn urls_in_comments_and_error_strings_are_references() {
         let js = concat!(
-            "/* see https://a.example/block */ const s = \"a//b https://not.comment/x\", g = \"// https://g.example/glsl-line\";\n",
+            "/* see https://a.example/block */ const s = \"a//b https://not.comment/x\", g = \"// https://g.example/glsl-line\", h = '/* https://h.example/quoted-block */';\n",
             "// https://b.example/line\n",
             "const r = /\"[/]/g, q = 4 / 2 / 1; fetch('https://api.example.com/'+q); // https://c.example/after\n",
             "function n(e){return `https://react.dev/errors/`+e} const t = `${`https://d.example/nested`}`;\n",
@@ -791,7 +790,8 @@ mod tests {
         let mut want = vec![
             ("https://a.example/block", UrlClass::Reference),
             ("https://not.comment/x", UrlClass::Runtime),
-            ("https://g.example/glsl-line", UrlClass::Reference),
+            ("https://g.example/glsl-line", UrlClass::Runtime),
+            ("https://h.example/quoted-block", UrlClass::Runtime),
             ("https://b.example/line", UrlClass::Reference),
             ("https://api.example.com/", UrlClass::Runtime),
             ("https://c.example/after", UrlClass::Reference),

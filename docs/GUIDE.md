@@ -154,7 +154,21 @@ export async function POST(request: Request) {
 
 Unlisted methods answer `405` with an `Allow` header. `HEAD` falls back to `GET`. Request bodies are capped by `server.maxBodyBytes`.
 
+`request.remoteAddress` (API and socket routes, read-only) is the IP of the TCP peer, or `null` when there is none (in-process tests). Forge never reads it from `x-forwarded-for`: behind a proxy it is the proxy's address, so trust a forwarded header only behind a proxy you run, and only its last hop.
+
 Returning `new Response(upstream.body)` where `upstream` came from `fetch()` streams the upstream bytes to the client **in Rust** without passing them through JavaScript: the fast path for LLM and media proxies.
+
+### Example: a synced document API with an offline queue
+
+`examples/ui-showcase` (Relay) syncs its saved document through `app/api/docs`, in the server build only:
+
+- `POST /api/docs/session` with `{"passcode": "..."}` sets a 30-minute session cookie (`HttpOnly; SameSite=Strict; Path=/api/docs`, plus `Secure` over https) when the passcode matches the server's `DOC_PASSCODE`. Wrong passcodes answer `401`. After 20 wrong passcodes or `DOC_API_TOKEN` bearer tokens from one client in a minute, that client gets `429` (others can still sign in). The client is `request.remoteAddress`; `x-forwarded-for` is ignored unless `DOC_TRUST_PROXY=1` says a proxy you run sits in front, and then its last hop counts. This is demo auth: put real sign-in in front of anything that matters.
+- `GET /api/docs/:id` answers `{ v, data, etag }`. A document stored at an older version is upgraded on every read by `migrateState` from `forge:file`.
+- `PUT /api/docs/:id` takes the envelope `encodeState()` writes, with `If-Match: <etag>`. It answers `200` with the new etag, or `412` with the server's copy when the etag is stale or missing. A document the server doesn't hold is created. Bodies over 256 KB get `413`, envelopes newer than the server's version `422`, and anything other than `application/json` `415`. A cross-site page can't send JSON without a CORS preflight, so this check also stops cross-site writes.
+- Without a session the API answers `401`. Scripts can send `Authorization: Bearer $DOC_API_TOKEN`, which never leaves the server. With either variable unset, the API answers `503`. Both are listed in the example's `server.env` (with `DOC_TRUST_PROXY`). Make each at least 32 random bytes, for example `openssl rand -hex 32`: the brake slows one client, not a guesser with many addresses, so the secrets' length is what protects them. If a stored document cannot be upgraded, the API answers a generic `500` and the detail goes to the server log.
+- Storage is `forge:cache`, because route handlers have no file system. Documents are shared by all workers but kept in memory, so they don't survive a restart, and the store holds at most 10,000 keys. The route exports `socket` only so that every request for one document runs on one worker, which keeps the If-Match check and the write together.
+
+On the client, `app/_lib/doc-sync.ts` sends each change when it can. Offline (`navigator.onLine` false or a failed fetch), it keeps the latest state in `localStorage` and sends it with `If-Match` on the `online` event or the next change. On a `412` it keeps both copies, and Relay's banner offers **Keep mine** (overwrite the server copy) or **Use server**. It only ever uses the cookie. The page loads it through `import.meta.env.TARGET === "server" ? () => import("./doc-sync") : null`, so the single-html and static builds contain none of it.
 
 ## Cancellation
 
@@ -200,7 +214,7 @@ export const socket: ForgeSocketHandlers<{ room: string }> = {
 export const GET = (_req: Request, { params }: ForgeContext<{ room: string }>) => rooms.get(params.room) ?? { members: 0 };
 ```
 
-**Rooms:** every socket for one URL path, and every HTTP request to it, runs on the same JS worker. So module-level state (like `rooms` above) is one consistent room. Different paths spread across workers. If that worker is replaced (crash or limit), its sockets close with code 1012 and clients reconnect.
+**Rooms:** every socket for one URL path, and every HTTP request to it, runs on the same JS worker. The path is taken as routing sees it (decoded segments, so `/api/room/%72ed`, `//api/room/red` and `/api/room/red/` are the room `/api/room/red`). So module-level state (like `rooms` above) is one consistent room. Different paths spread across workers. If that worker is replaced (crash or limit), its sockets close with code 1012 and clients reconnect.
 
 **Pub/sub:** `ws.subscribe(topic)`, `ws.publish(topic, msg)` (all subscribers except this socket), and `publish(topic, msg)` / `subscribers(topic)` from `forge:realtime` in *any* server code. Fan-out happens in Rust across all workers, so a room can broadcast 20 snapshots a second without JS cost per recipient.
 
@@ -294,6 +308,21 @@ cd examples/ai-harness && npm install
 python3 -m venv ~/venvs/ai && ~/venvs/ai/bin/pip install numpy==2.5.5 onnx==1.24.0 onnxruntime==1.32.0
 ~/venvs/ai/bin/python tools/train.py      # optional: model/ is committed
 npm test && npm run typecheck && npm run build   # dist/index.html, ~6.7 MB (wasm is 14.8 MB of it, uncompressed)
+```
+
+### Effect workflows and LiveKit voice: the AI studio example
+
+[examples/ai-studio](../examples/ai-studio) pairs an opt-in [Effect](https://effect.website) 4 workflow with an explicitly connected LiveKit voice page.
+
+- **Workflow** (`app/_flow/workflow.ts`, pure Effect, no DOM or `forge:*` imports): summarises N documents with `Effect.forEach(…, { concurrency: 2 })`, a per-item `Effect.timeoutOrElse` that fails with a tagged `TimeoutError`, and `ProviderError` / `ValidationError` as `Data.TaggedError`s. Each provider stream is an `acquireUseRelease` resource, so interrupting the parent (`Effect.runPromiseExit(job, { signal })`) aborts in-flight streams and waits for them to close. After each item a versioned JSON checkpoint (`{ version: 1, done: { id: summary } }`) is written; passing it back skips completed items. Provider calls are never retried; only the pure validation step is (`Effect.retry({ times: 2 })`). The page streams through `chat({ provider: "mock" })`.
+- **Voice** (`app/voice/page.tsx`): `import("livekit-client")` runs inside an effect behind `import.meta.env.SSR || import.meta.env.TARGET === "single-html" ? null : …`, so neither the server bundle nor the offline file contains it (the example's tests grep both). The microphone, Connect, Interrupt (mutes agent playback and publishes a `lk.agent.interrupt` data message) and Disconnect are explicit buttons, and unmount disconnects and stops local tracks. Camera, screen share and speech models stay off; the token only grants publishing from the microphone.
+- **Token route** (`app/api/livekit/token/route.ts`): a 10-minute HS256 room token from `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` (listed in `server.env`), only for a request that carries `STUDIO_SESSION_TOKEN` as a Bearer header or `studio_session` cookie, and 401 otherwise. Every granted room is prefixed `studio-` (asking for `foo` grants `studio-foo`, after the name is validated), so a token never reaches rooms outside the app. After 20 wrong session tokens from one client in a minute it answers 429 (per `request.remoteAddress`; `x-forwarded-for` only with `STUDIO_TRUST_PROXY=1`). Make `STUDIO_SESSION_TOKEN` at least 32 random bytes (`openssl rand -hex 32`). Forge's server runtime has `crypto.getRandomValues` but no `crypto.subtle`, so HMAC-SHA256 is pure JS, tested against RFC 4231 and `node:crypto`.
+- **Offline**: `npm run build` produces the workflow page alone, `self-contained-offline`. The voice route shows a "needs a server" notice. `build.offlineAllow` lists `forge:ai`'s default provider URLs, which the mock provider never fetches and the offline CSP blocks anyway.
+
+```bash
+cd examples/ai-studio && npm install
+npm run build && npm test && npm run typecheck   # tests also run `forge build` (server) and grep its bundle
+LIVEKIT_API_KEY=… LIVEKIT_API_SECRET=… LIVEKIT_URL=wss://… STUDIO_SESSION_TOKEN=… forge dev
 ```
 
 ## Automation: n8n and webhooks
@@ -459,13 +488,15 @@ forge inspect page.html --allow https://api.example.com/   # extra allowed prefi
 ```
 
 - `forge inspect` unpacks a compressed script, then lists every `http(s)://` and `ws(s)://` URL in the code, styles and markup (XML namespaces on `www.w3.org` excepted, `data:` payloads skipped), each with a `class`:
-  - `reference`: inert text, never fetched. URLs inside JavaScript/CSS comments (`//`, `/* */`) and HTML comments, inside comments of code held in a string (a shader's `// https://…` line), and the built-in error-message prefixes `https://react.dev/errors/`, `https://reactjs.org/docs/error-decoder.html`, `https://web.dev/cross-origin-isolation-guide/` and `https://emscripten.org/docs/getting_started/FAQ.html` (React, onnxruntime-web and Emscripten loaders only paste these into error and warning text).
+  - `reference`: inert text, never fetched. URLs inside JavaScript/CSS comments (`//`, `/* */`) and HTML comments, inside comments of code held in a template literal (a shader's `// https://…` line; `'…'` and `"…"` strings don't count), and the built-in error-message prefixes `https://react.dev/errors/`, `https://reactjs.org/docs/error-decoder.html`, `https://web.dev/cross-origin-isolation-guide/` and `https://emscripten.org/docs/getting_started/FAQ.html` (React, onnxruntime-web and Emscripten loaders only paste these into error and warning text).
   - `allowed`: starts with a prefix in `build.offlineAllow` (e.g. `["https://api.example.com/"]`) or an `--allow` prefix. When the file is `<project>/dist/index.html` and `<project>/forge.config.json` exists, `forge inspect` applies its `build.offlineAllow` and prints which config it used (on stderr, so `--json` stays parseable), so it classifies the file as the build did.
   - `runtime`: everything else.
   No `runtime` URLs: `self-contained-offline`; otherwise `connected-client`. The table shows runtime URLs with the code around them and counts the others; `--json` keeps every URL with its class. React, three.js and onnxruntime-web apps need no `offlineAllow` entries.
 - An offline build fails when any URL is `runtime`. The error lists each URL with the code around it; `dist/index.html` is removed so no half-valid file is left. Bundle the resource locally, remove it, or allow it.
 - The classes are a static check. In the browser the offline CSP below enforces the rule regardless: `connect-src data: blob:` blocks any fetch, XHR or socket to a URL the inspector took for a reference, and `offlineAllow` does not loosen the CSP.
 - Offline files carry a Content-Security-Policy `<meta>` right after `<meta charset>`: `default-src 'none'`, the app script pinned by its `sha256` hash, `blob:` for the unpacked module and workers, `'wasm-unsafe-eval'`, inline styles, and `data:`/`blob:` for images, media, fonts and `connect-src`. `security.allowEval` adds `'unsafe-eval'`. Without `offline` the output is unchanged.
+- What the offline CSP does not cover: scripts the app itself creates from `blob:` URLs (the app's own code may build and run them, as the unpacked module does), and navigation. `default-src 'none'` stops fetches, sockets, frames and form posts, but a link, `location.href = …` or `window.open` can still leave the page and carry data in the URL; the inspector reports such URLs, the CSP does not block them.
+- Inline script text is normalised before it is hashed: CR LF and lone CR become LF (as the HTML parser would do anyway), so the `sha256` in the CSP matches the bytes in the file. A NUL byte in the app script fails the offline build with its offset.
 - `--offline` and `build.offline` need `--target single-html`.
 - `"build": { "budget": { "maxBytes": 500000, "maxGzipBytes": 200000 } }` fails a single-html build that grows past either limit, naming the actual size and the three largest modules.
 

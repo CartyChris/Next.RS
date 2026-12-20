@@ -426,6 +426,8 @@ fn collect(root: &Path, dir: &Path, skip: &[&str], out: &mut Vec<(String, PathBu
             bail!("{} is a symlink; proof inputs must be regular files", path.display());
         } else if kind.is_dir() {
             collect(root, &path, skip, out)?;
+        } else if !kind.is_file() {
+            bail!("{} is not a regular file; proof inputs must be regular files", path.display());
         } else if !skip.contains(&rel.as_str()) {
             out.push((rel, path));
         }
@@ -433,10 +435,19 @@ fn collect(root: &Path, dir: &Path, skip: &[&str], out: &mut Vec<(String, PathBu
     Ok(())
 }
 
+/// Fails when `path` is a symlink (a missing path is fine).
+fn no_symlink(path: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => bail!("{} is a symlink; Rattle refuses to follow it", path.display()),
+        _ => Ok(()),
+    }
+}
+
 /// SHA-256 over a directory tree: for each regular file in path order (relative, `/`-separated),
 /// the path, a NUL byte, the length as u64 little-endian, then the contents. A missing directory
 /// hashes as empty. Symlinks are rejected.
 pub fn digest_dir(dir: &Path, skip: &[&str]) -> Result<String> {
+    no_symlink(dir)?;
     let mut files = Vec::new();
     collect(dir, dir, skip, &mut files)?;
     files.sort();
@@ -689,7 +700,10 @@ pub fn check(dir: &Path, doctor: &Doctor, runner: &dyn Runner) -> Result<CheckOu
         return Ok(CheckOutcome::NotRun { reasons: doctor.blockers(), commands: reproduction(dir) });
     }
     let log = dir.join("proofs/last-run.log");
+    no_symlink(&dir.join("proofs"))?;
     std::fs::create_dir_all(dir.join("proofs"))?;
+    // The runner truncates the log: never through a link to some other file.
+    no_symlink(&log)?;
     let status = runner.run(dir, &log)?;
     if status != RunStatus::Success {
         return Ok(CheckOutcome::Ran { status, log, report: None });

@@ -330,9 +330,16 @@ impl Server {
             shutdown_signal().await;
             me.close_sockets();
         };
-        axum::serve(listener, self.router()).with_graceful_shutdown(shutdown).await?;
+        axum::serve(listener, self.router().into_make_service_with_connect_info::<SocketAddr>())
+            .with_graceful_shutdown(shutdown)
+            .await?;
         Ok(())
     }
+}
+
+/// The TCP peer's IP, when the server was started with connect info (never a forwarded header).
+pub(crate) fn peer_address(parts: &axum::http::request::Parts) -> Option<String> {
+    parts.extensions.get::<axum::extract::ConnectInfo<SocketAddr>>().map(|c| c.0.ip().to_canonical().to_string())
 }
 
 async fn shutdown_signal() {
@@ -556,6 +563,7 @@ async fn render_page(
         headers: &headers,
         nonce: &nonce,
         stream,
+        remote_address: None,
     };
     let opts = render::PageOptions { nonce: Some(&nonce), live_reload: dev };
     match render::page(&app.pool, &app.manifest, &request, &opts).await {
@@ -727,6 +735,7 @@ async fn data(app: &Arc<App>, req: Parts) -> Response {
         headers: &headers,
         nonce: "",
         stream: false,
+        remote_address: None,
     };
     let dev = app.project.mode.is_dev();
     let reply = match app.pool.dispatch(serde_json::to_string(&request).unwrap(), None).await {
@@ -776,9 +785,10 @@ async fn api(app: &Arc<App>, route: &RouteEntry, params: routes::Params, req: Re
         headers: &headers,
         nonce: "",
         stream: false,
+        remote_address: peer_address(&parts),
     };
     // Socket routes are rooms: their HTTP requests run on the room's worker too.
-    let worker = route.socket.then(|| app.pool.socket_worker(&pathname));
+    let worker = route.socket.then(|| app.pool.socket_worker(&routes::pin_key(&pathname)));
     match app.pool.dispatch_on(worker, serde_json::to_string(&request).unwrap(), body).await {
         Ok(reply) => raw_response(
             StatusCode::from_u16(reply.head.status).unwrap_or(StatusCode::OK),

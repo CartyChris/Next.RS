@@ -509,6 +509,7 @@ async fn call(
         headers: &[],
         nonce: "",
         stream: false,
+        remote_address: None,
     };
     let reply = pool
         .dispatch(serde_json::to_string(&req)?, None)
@@ -732,6 +733,7 @@ async fn prerender(
         headers: &[],
         nonce: "",
         stream: false,
+        remote_address: None,
     };
     let opts = render::PageOptions { nonce: None, live_reload: false };
     match render::page(pool, manifest, &req, &opts).await.map_err(|e| anyhow::anyhow!("{pathname}: {e}"))? {
@@ -889,6 +891,12 @@ fn single_report(project: &Project, doc: &str, stats: &BundleStats) -> Result<in
     };
     std::fs::write(project.out_dir().join("build-report.json"), serde_json::to_vec_pretty(&report)?)?;
     if build.offline {
+        // The HTML parser turns NUL into U+FFFD, so the CSP hash would not match what runs.
+        if let Some(at) = doc.find('\0') {
+            bail!(
+                "offline single-html build: the document holds a NUL byte at offset {at}; remove it or write it as an escape such as \\u0000"
+            );
+        }
         let blocked: Vec<String> = report
             .inspection
             .urls

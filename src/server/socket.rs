@@ -52,9 +52,10 @@ pub async fn upgrade(app: Arc<App>, route: &RouteEntry, params: Params, req: Req
         headers: &headers,
         nonce: "",
         stream: false,
+        remote_address: super::peer_address(&parts),
     };
     let request = serde_json::to_string(&request).expect("request serializes");
-    let worker = app.pool.socket_worker(&pathname);
+    let worker = app.pool.socket_worker(&crate::routes::pin_key(&pathname));
     let max = app.project.config.server.max_body_bytes;
     ws.max_message_size(max).on_upgrade(move |socket| run(app, worker, request, socket))
 }

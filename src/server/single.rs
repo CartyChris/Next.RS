@@ -156,7 +156,7 @@ where
             rebuild().await;
         }
     });
-    axum::serve(listener, server.router()).await?;
+    axum::serve(listener, server.router().into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
     Ok(())
 }
 

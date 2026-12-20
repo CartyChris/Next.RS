@@ -5,7 +5,7 @@ import {
 import { useDocument } from "forge:file";
 import { href, navigate, usePathname } from "forge:navigation";
 import { useCallback, type ReactNode } from "react";
-import { RelayContext, type RelayDocument } from "./_lib/relay-context";
+import { RelayContext, RelaySync, type RelayDocument } from "./_lib/relay-context";
 import { DEFAULT_DOC, DEFAULT_PLAYGROUND, catalog, parseRelayDoc, sections, type ColorTheme, type RelayDoc } from "./_lib/relay-state";
 import "./relay.css";
 
@@ -128,6 +128,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
                 <Alert tone="danger" title="This file could not be opened as saved">{file.error.message}</Alert>
               </Container>
             )}
+            <RelaySync doc={doc} onUseServer={setRaw} />
             {file.draft != null && (
               <Container size="wide" className="relay-banner">
                 <Alert tone="info" title="Unsaved changes from your last visit" actions={
