@@ -189,6 +189,8 @@ Use `SearchInput` for a query the page owns in state. Its native search field ta
 
 **Games**: `Hud` over a canvas with `HudSlot position interactive panel`, and `Bar label value max tone` for health or energy.
 
+**Glass interactions**: press and drag across `Tabs` or a `SegmentedControl` and the selection lifts into a lens that follows the pointer and previews the nearest enabled option; release picks it (one `onValueChange`), Escape or a cancelled pointer keeps the current one. Semantics stay native (`tablist`/`tab`, radios in a form), with arrow keys, Home/End, right-to-left layouts and disabled options as before. `Slider` keeps its native range input and adds a decorative lens over the thumb that stretches with drag speed and settles; its value snaps to `step` and is exact at `min` and `max` (0.1 steps included). `MaterialPreview label material="clear | frosted | tinted | solid" defaultPosition` shows a draggable striped sample behind a pane of glass (arrow keys move it too), so you can see what a material blurs while its label stays sharp; blur is CSS `backdrop-filter` and the refraction at the edges is simulated with highlights, not computed. Each takes `solid` to draw opaque. Lenses do not animate with reduced motion; reduced transparency, forced colors and browsers without `backdrop-filter` get opaque lenses and panels; tabs, segments and the slider are 44px targets (`SegmentedControl size="sm"` only with a precise pointer). Relay's gallery shows them all under `rust-glass`, with a HUD settings overlay that pauses its Canvas2D scene.
+
 **Hooks and helpers**: `useDisclosure()`, `useHotkey(combo, handler)`, `useThemeMode()`, `cx(...classes)`.
 
 ## Patterns

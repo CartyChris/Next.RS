@@ -455,6 +455,7 @@ async function checkGallery(page, target, audit) {
   assert.equal(await save.getAttribute("aria-busy"), null);
 
   await checkServiceSearch(page, audit);
+  await checkGlass(page, audit);
 
   // Table sorting (text, then numbers) and pagination.
   const table = page.getByRole("table", { name: "Services" });
@@ -559,6 +560,98 @@ async function checkGallery(page, target, audit) {
   await page.keyboard.type("rust glass");
   await page.keyboard.press("Enter");
   await page.locator('#playground[data-preset="rust-glass"][data-surface="glass"]').waitFor();
+}
+
+// Glass interactions: lens drag on Tabs and SegmentedControl (preview, Escape restores, release
+// commits once), the slider's exact bounds on 0.1 steps, MaterialPreview and the solid toggle,
+// and the HUD settings overlay that pauses the scene and blocks its input.
+async function checkGlass(page, audit) {
+  const section = page.locator("#section-glass");
+  await section.scrollIntoViewIfNeeded();
+  const tabs = section.getByRole("tablist", { name: "Glass tabs" });
+  const tab = (name) => tabs.getByRole("tab", { name, exact: true });
+  const center = async (locator) => {
+    const box = await locator.boundingBox();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  };
+  assert.ok((await tab("Overview").boundingBox()).height >= 44, "tabs are 44px targets");
+  const from = await center(tab("Overview"));
+  const to = await center(tab("Logs"));
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 6 });
+  await section.locator('.forge-ui-tab-list[data-lens="lifted"]').waitFor();
+  assert.equal(await tab("Logs").getAttribute("data-preview"), "true", "the lens previews the nearest tab");
+  assert.equal(await tab("Overview").getAttribute("aria-selected"), "true", "a preview does not select");
+  await page.keyboard.press("Escape");
+  await section.locator(".forge-ui-tab-list:not([data-lens])").waitFor();
+  await page.mouse.up();
+  assert.equal(await tab("Overview").getAttribute("aria-selected"), "true", "Escape keeps the previous tab");
+  const archive = await center(tab("Archive"));
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(archive.x, archive.y, { steps: 4 });
+  assert.notEqual(await tab("Archive").getAttribute("data-preview"), "true", "disabled tabs are never previewed");
+  await page.mouse.move(to.x, to.y, { steps: 4 });
+  await page.mouse.up();
+  assert.equal(await tab("Logs").getAttribute("aria-selected"), "true", "release commits the previewed tab");
+  await focusIs(tab("Logs"), "the committed tab");
+  await page.keyboard.press("Home");
+  assert.equal(await tab("Overview").getAttribute("aria-selected"), "true");
+
+  const layout = section.getByRole("group", { name: "Layout" });
+  const option = (name) => layout.getByRole("radio", { name, exact: true });
+  assert.ok((await layout.locator(".forge-ui-segment span").first().boundingBox()).height >= 44, "segments are 44px targets");
+  const list = await center(layout.locator(".forge-ui-segment").first());
+  const map = await center(layout.locator(".forge-ui-segment").last());
+  await page.mouse.move(list.x, list.y);
+  await page.mouse.down();
+  await page.mouse.move(map.x, map.y, { steps: 6 });
+  await page.mouse.up();
+  assert.equal(await option("Map").isChecked(), true, "release checks the native radio");
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await option("Grid").isChecked(), true, "arrow keys skip the disabled option");
+
+  const tint = section.getByRole("slider", { name: "Backdrop tint" });
+  await tint.focus();
+  await page.keyboard.press("End");
+  assert.equal(await tint.inputValue(), "1");
+  await page.keyboard.press("Home");
+  assert.equal(await tint.inputValue(), "0");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await tint.inputValue(), "0.3", "fractional steps stay exact");
+
+  const frosted = section.getByRole("slider", { name: "Frosted glass sample position" });
+  await frosted.focus();
+  await page.keyboard.press("End");
+  assert.equal(await frosted.getAttribute("aria-valuenow"), "100");
+  const glassOf = (name) => section.getByRole("group", { name }).locator(".forge-ui-material-glass")
+    .evaluate((element) => getComputedStyle(element).backdropFilter || getComputedStyle(element).webkitBackdropFilter);
+  assert.match(await glassOf("Frosted glass"), /blur\(/, "frosted glass blurs the sample behind it");
+  assert.equal(await glassOf("Solid panel"), "none");
+  await section.getByRole("switch", { name: "Solid controls" }).check();
+  assert.equal(await glassOf("Frosted glass"), "none", "the solid toggle makes every panel opaque");
+  if (audit) await assertAxe(page, "Glass interactions");
+  await section.getByRole("switch", { name: "Solid controls" }).uncheck();
+
+  const opener = section.getByRole("button", { name: "Scene settings" });
+  const status = section.locator(".forge-ui-hud-slot[data-position='top-left']");
+  const canvas = section.getByRole("img", { name: /Orbiting embers/ });
+  const pulses = async () => Number((await status.textContent()).match(/(\d+) pulses/)[1]);
+  await canvas.click({ position: { x: 20, y: 120 } });
+  assert.equal(await pulses(), 1, "the scene takes clicks while running");
+  await opener.click();
+  assert.equal(await opener.getAttribute("aria-expanded"), "true");
+  await section.getByRole("group", { name: "Scene settings" }).waitFor();
+  await status.getByText("Paused").waitFor();
+  const box = await canvas.boundingBox();
+  await page.mouse.click(box.x + 20, box.y + 120);
+  assert.equal(await pulses(), 1, "open settings block scene input");
+  await page.keyboard.press("Escape");
+  await focusIs(opener, "the settings button after Escape");
+  assert.equal(await opener.getAttribute("aria-expanded"), "false");
 }
 
 async function checkThemeActions(page, target, audit) {

@@ -190,3 +190,63 @@ async fn offline_config_is_validated() {
     assert!(err.contains("--offline needs --target single-html"), "{err}");
     std::fs::remove_dir_all(root).ok();
 }
+
+fn inspect_cli(file: &std::path::Path, extra: &[&str]) -> (serde_json::Value, String) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_forge"))
+        .arg("inspect")
+        .arg(file)
+        .arg("--json")
+        .args(extra)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    (serde_json::from_slice(&out.stdout).unwrap(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inspect_takes_allow_prefixes_and_the_project_offline_allow() {
+    let root = project("inspect-allow", &[("app/page.js", FETCHER)]);
+    build(&root, Target::SingleHtml).await.unwrap();
+    let dist = root.join("dist/index.html");
+    let (plain, stderr) = inspect_cli(&dist, &[]);
+    assert_eq!(plain["classification"], "connected-client");
+    assert!(!stderr.contains("offlineAllow"), "no config yet: {stderr}");
+
+    let (allowed, _) = inspect_cli(&dist, &["--allow", "https://nope.example/", "--allow", "https://api.example.com/"]);
+    assert_eq!(allowed["classification"], "self-contained-offline");
+    assert!(
+        allowed["urls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| u["url"] == "https://api.example.com/v1/items" && u["class"] == "allowed")
+    );
+
+    std::fs::write(root.join("forge.config.json"), r#"{"build":{"offlineAllow":["https://api.example.com/"]}}"#)
+        .unwrap();
+    let (from_config, stderr) = inspect_cli(&dist, &[]);
+    assert_eq!(from_config["classification"], "self-contained-offline");
+    assert!(
+        stderr.contains("build.offlineAllow") && stderr.contains("forge.config.json"),
+        "names the config: {stderr}"
+    );
+
+    // Only <project>/dist/index.html picks up the project's config.
+    let copy = root.join("copy.html");
+    std::fs::copy(&dist, &copy).unwrap();
+    let (elsewhere, stderr) = inspect_cli(&copy, &[]);
+    assert_eq!(elsewhere["classification"], "connected-client");
+    assert!(!stderr.contains("offlineAllow"), "{stderr}");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn emscripten_faq_link_in_a_loader_warning_is_a_reference() {
+    // The shape of @micropython/micropython-webassembly-pyscript 1.29.0-6 micropython.mjs:1:8945.
+    let html = "<script>isFileURI(f)&&err(`warning: Loading from a file URI (${f}) is not supported in most browsers. \
+                See https://emscripten.org/docs/getting_started/FAQ.html#how-do-i-run-a-local-webserver-for-testing-why-does-my-program-stall-in-downloading-or-preparing`)</script>";
+    let i = inspect_html(html).unwrap();
+    assert_eq!(i.classification, "self-contained-offline", "{:?}", i.urls);
+    assert_eq!(i.runtime_urls(), 0);
+    assert_eq!(i.urls.len(), 1);
+}

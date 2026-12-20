@@ -69,3 +69,23 @@ export function createGestures(camera, { radiansPerPixel = 0.006 } = {}) {
     reset() { points.clear(); span = 0; },
   };
 }
+
+/** Vertical field of view (radians) shared by every perspective renderer. */
+export const FOV_Y = (50 * Math.PI) / 180;
+
+/** The point every renderer looks at: half a metre above the orbit target. */
+export const lookTarget = ({ target }) => [target[0], target[1] + 0.5, target[2]];
+
+/** Babylon ArcRotateCamera {alpha, beta, radius, target} that puts the eye exactly at
+ * cameraPosition() looking at lookTarget(). Valid with scene.useRightHandedSystem. */
+export function arcRotateFor(camera) {
+  const eye = cameraPosition(camera), target = lookTarget(camera);
+  const dx = eye[0] - target[0], dy = eye[1] - target[1], dz = eye[2] - target[2];
+  const radius = Math.hypot(dx, dy, dz);
+  return { alpha: Math.atan2(dz, dx), beta: Math.acos(dy / radius), radius, target };
+}
+
+/** Babylon's ArcRotateCamera eye position (arcRotateCamera _getViewMatrix, Y up). */
+export function arcRotatePosition({ alpha, beta, radius, target }) {
+  return [target[0] + radius * Math.cos(alpha) * Math.sin(beta), target[1] + radius * Math.cos(beta), target[2] + radius * Math.sin(alpha) * Math.sin(beta)];
+}

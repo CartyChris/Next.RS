@@ -63,9 +63,11 @@ jobs:
             cargo test --locked --manifest-path "$manifest"
           done
           node --test tests/js/*.test.mjs examples/model-lab/tools/mesh.test.mjs packages/forge-ui/test/*.test.mjs
-      - name: Test the Relay, Beacon Course and AI harness examples
+      - name: Test the Relay, Beacon Course, AI harness and Python Lab examples
         run: |
-          for e in ui-showcase course ai-harness; do
+          # The course's Rapier tests load Rapier from the rapier variant's own install.
+          npm ci --prefix examples/course/variants/rapier --no-audit --no-fund
+          for e in ui-showcase course ai-harness python-lab; do
             npm ci --prefix "examples/$e" --no-audit --no-fund
             (cd "examples/$e" && node --test test/*.test.mjs)
           done

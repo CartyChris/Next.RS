@@ -71,11 +71,16 @@ pub const TEMPLATES: &[(&str, &str, Files)] = &[
     (
         "course",
         "3D course game: seeded levels, deterministic sim, save/resume, three.js WebGPU/WebGL2 or Canvas2D, single HTML",
+        // The default game only: variants/ (Babylon, Rapier, Canvas2D builds with their own
+        // package.json) lives in the repo example, so `npm ci` here installs three.js alone.
         files!("course": "README.md", "package.json", "package-lock.json", "forge.config.json", "app/page.js", "app/course.css",
             "app/_course/scene.js", "app/_course/course.js", "app/_course/sim.js", "app/_course/save.js", "app/_course/camera.js",
             "app/_course/runner.js", "app/_course/renderers.js", "app/_course/render-iso.js", "app/_course/render-three.js",
+            "app/_course/shell.js", "app/_course/engines.js", "app/_course/physics.js", "app/_course/pick.js",
+            "app/_course/glb.js", "tools/make-beacon-glb.mjs",
             "test/scene.test.mjs", "test/course.test.mjs", "test/sim.test.mjs", "test/save.test.mjs", "test/camera.test.mjs",
-            "test/renderers.test.mjs", "test/runner.test.mjs"),
+            "test/renderers.test.mjs", "test/runner.test.mjs", "test/engines.test.mjs", "test/physics.test.mjs",
+            "test/glb.test.mjs"),
     ),
     (
         "models",

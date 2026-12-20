@@ -357,6 +357,7 @@ textarea.forge-ui-control { min-height: 5.5rem; resize: vertical; }
   color: var(--forge-ui-accent-text);
 }
 .forge-ui-tab[aria-selected="true"] { border-block-end-color: currentColor; }
+.forge-ui-tab { min-block-size: max(2.75rem, var(--forge-ui-control-size)); }
 .forge-ui-tab-panel { margin-block-start: var(--forge-ui-space-4); }
 .forge-ui-tab-panel[hidden] { display: none; }
 
@@ -962,7 +963,8 @@ textarea.forge-ui-control { min-height: 5.5rem; resize: vertical; }
   align-items: center;
   justify-content: center;
   gap: var(--forge-ui-space-1);
-  min-block-size: calc(var(--forge-ui-control-size) - 0.375rem);
+  /* 44px targets whatever the density; size="sm" is smaller only with a precise pointer. */
+  min-block-size: max(2.75rem, calc(var(--forge-ui-control-size) - 0.375rem));
   padding-inline: var(--forge-ui-space-3);
   border-radius: var(--forge-ui-radius);
   color: var(--forge-ui-muted);
@@ -970,7 +972,9 @@ textarea.forge-ui-control { min-height: 5.5rem; resize: vertical; }
   font-weight: 650;
   white-space: nowrap;
 }
-.forge-ui-segmented[data-size="sm"] .forge-ui-segment span { min-block-size: calc(var(--forge-ui-control-size) - 0.875rem); }
+@media (pointer: fine) {
+  .forge-ui-segmented[data-size="sm"] .forge-ui-segment span { min-block-size: calc(var(--forge-ui-control-size) - 0.875rem); }
+}
 .forge-ui-segment input:checked + span {
   background: var(--forge-ui-surface);
   color: var(--forge-ui-text);
@@ -980,7 +984,7 @@ textarea.forge-ui-control { min-height: 5.5rem; resize: vertical; }
 .forge-ui-segment input:disabled + span { opacity: 0.5; cursor: not-allowed; }
 
 .forge-ui-slider-row { display: flex; align-items: center; gap: var(--forge-ui-space-3); }
-.forge-ui-slider { flex: 1; min-width: 0; min-block-size: 1.5rem; margin: 0; cursor: pointer; }
+.forge-ui-slider { flex: 1; min-width: 0; min-block-size: 2.75rem; margin: 0; cursor: pointer; }
 .forge-ui-slider:focus-visible { outline: 2px solid var(--forge-ui-focus); outline-offset: 3px; border-radius: 999px; }
 .forge-ui-slider-value {
   min-inline-size: 2.5em;
@@ -1327,12 +1331,144 @@ textarea.forge-ui-control { min-height: 5.5rem; resize: vertical; }
 .forge-ui-bar { min-inline-size: 8rem; }
 .forge-ui-bar .forge-ui-progress-track { block-size: 0.625rem; }
 
+/* ==========================================================================
+   Glass interactions: the lens on tabs and segmented controls, the slider lens, MaterialPreview
+   ========================================================================== */
+
+/* A press lifts the selection into a lens that follows the pointer (lens.tsx sets its
+   transform and size); release drops it on the chosen option. Decorative only. */
+.forge-ui-tab-list, .forge-ui-segmented-track { position: relative; isolation: isolate; touch-action: pan-y; }
+.forge-ui-tab-list[data-lens], .forge-ui-segmented-track[data-lens] { user-select: none; -webkit-user-select: none; }
+.forge-ui-lens {
+  position: absolute;
+  inset-block: 0 var(--forge-ui-space-2);
+  inset-inline-start: 0;
+  z-index: -1;
+  inline-size: 0;
+  border-radius: var(--forge-ui-radius);
+  background: color-mix(in oklab, var(--forge-ui-surface-raised) 72%, transparent);
+  box-shadow: var(--forge-ui-glass-rim, inset 0 0 0 1px var(--forge-ui-edge)), var(--forge-ui-shadow-raised);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform calc(var(--forge-ui-motion) * 0.6) ease-out, inline-size calc(var(--forge-ui-motion) * 0.6) ease-out,
+    opacity var(--forge-ui-motion), scale var(--forge-ui-motion) cubic-bezier(0.3, 1.4, 0.5, 1);
+}
+.forge-ui-segmented-track > .forge-ui-lens { inset-block: 0.1875rem; }
+[data-lens] > .forge-ui-lens { opacity: 1; scale: 1.06; }
+[data-lens] > .forge-ui-tab[aria-selected="true"] { background: transparent; }
+[data-lens] .forge-ui-segment input:checked + span { background: transparent; box-shadow: none; }
+.forge-ui-tab[data-preview], .forge-ui-segment[data-preview] > span { color: var(--forge-ui-text); }
+.forge-ui[data-surface="glass"] :is(.forge-ui-lens, .forge-ui-slider-lens, .forge-ui-segmented-track) {
+  backdrop-filter: blur(calc(var(--forge-ui-glass-blur) / 3)) saturate(1.8);
+  -webkit-backdrop-filter: blur(calc(var(--forge-ui-glass-blur) / 3)) saturate(1.8);
+}
+
+/* The slider's lens sits over the thumb; Slider stretches it with drag speed while dragging. */
+.forge-ui-slider-track { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; }
+.forge-ui-slider-lens {
+  --forge-ui-slider-thumb: 1.75rem;
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: calc(var(--forge-ui-slider-ratio, 0.5) * (100% - var(--forge-ui-slider-thumb)));
+  inline-size: var(--forge-ui-slider-thumb);
+  block-size: var(--forge-ui-slider-thumb);
+  margin-block-start: calc(var(--forge-ui-slider-thumb) / -2);
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--forge-ui-surface-raised) 40%, transparent);
+  box-shadow: var(--forge-ui-glass-rim, inset 0 0 0 1px var(--forge-ui-edge)), var(--forge-ui-shadow);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--forge-ui-motion);
+}
+.forge-ui-slider-lens[data-dragging] { opacity: 1; }
+
+/* MaterialPreview: a striped sample (moved by a transform) behind a pane of glass. */
+.forge-ui-material-stage {
+  --forge-ui-material-x: 30;
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-block-size: 9rem;
+  overflow: hidden;
+  border-radius: var(--forge-ui-radius-panel);
+  background: var(--forge-ui-subtle);
+  box-shadow: inset 0 0 0 1px var(--forge-ui-edge);
+  cursor: grab;
+  touch-action: pan-y;
+  contain: paint;
+}
+.forge-ui-material-stage:active { cursor: grabbing; }
+.forge-ui-material-stage:focus-visible { outline: 2px solid var(--forge-ui-focus); outline-offset: 2px; }
+.forge-ui-material-sample {
+  position: absolute;
+  inset-block: 12%;
+  inset-inline-start: 0;
+  inline-size: 35%;
+  border-radius: var(--forge-ui-radius);
+  background:
+    repeating-linear-gradient(90deg, var(--forge-ui-accent) 0 0.5rem, transparent 0.5rem 1rem),
+    repeating-linear-gradient(0deg, var(--forge-ui-text) 0 0.1875rem, var(--forge-ui-surface-raised) 0.1875rem 1.25rem);
+  /* 0–100 across the stage: (100% - 35%) / 35% of the sample's own width. */
+  transform: translateX(calc(var(--forge-ui-material-x) * 1.8571%));
+}
+.forge-ui-material-stage:dir(rtl) .forge-ui-material-sample { transform: translateX(calc(var(--forge-ui-material-x) * -1.8571%)); }
+.forge-ui-material-glass {
+  position: relative;
+  display: grid;
+  place-items: center;
+  inline-size: 56%;
+  min-block-size: 5.5rem;
+  padding: var(--forge-ui-space-3);
+  border-radius: var(--forge-ui-radius-panel);
+  /* Simulated refraction: a lit rim and a soft sheen, not a computed distortion. */
+  background-image: linear-gradient(135deg, color-mix(in oklab, var(--forge-ui-surface-raised) 45%, transparent), transparent 45%);
+  box-shadow: var(--forge-ui-glass-rim, inset 0 0 0 1px var(--forge-ui-edge)),
+    inset 0 -0.75rem 1.5rem -1rem color-mix(in oklab, var(--forge-ui-accent) 45%, transparent), var(--forge-ui-shadow-raised);
+}
+.forge-ui-material-label { color: var(--forge-ui-text); font-size: var(--forge-ui-text-sm); font-weight: 650; text-align: center; }
+.forge-ui-material[data-material="clear"] .forge-ui-material-glass {
+  background-color: color-mix(in oklab, var(--forge-ui-surface-raised) 14%, transparent);
+  backdrop-filter: blur(1.5px) saturate(1.4);
+  -webkit-backdrop-filter: blur(1.5px) saturate(1.4);
+}
+.forge-ui-material[data-material="frosted"] .forge-ui-material-glass {
+  background-color: color-mix(in oklab, var(--forge-ui-surface-raised) 50%, transparent);
+  backdrop-filter: blur(var(--forge-ui-glass-blur, 22px)) saturate(1.7);
+  -webkit-backdrop-filter: blur(var(--forge-ui-glass-blur, 22px)) saturate(1.7);
+}
+.forge-ui-material[data-material="tinted"] .forge-ui-material-glass {
+  background-color: color-mix(in oklab, var(--forge-ui-accent-soft) 70%, transparent);
+  backdrop-filter: blur(12px) saturate(1.5);
+  -webkit-backdrop-filter: blur(12px) saturate(1.5);
+}
+
+/* Opaque controls: the solid prop, reduced transparency, and no backdrop blur at all. */
+:is(.forge-ui-tabs, .forge-ui-segmented, .forge-ui-slider-row)[data-solid] :is(.forge-ui-lens, .forge-ui-slider-lens, .forge-ui-segmented-track),
+.forge-ui-material[data-solid] .forge-ui-material-glass {
+  background-color: var(--forge-ui-bg);
+  background-image: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+@media (prefers-reduced-transparency: reduce) {
+  :is(.forge-ui-lens, .forge-ui-slider-lens, .forge-ui-segmented-track, .forge-ui-material-glass) {
+    background-color: var(--forge-ui-bg) !important;
+    background-image: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :is(.forge-ui-lens, .forge-ui-slider-lens, .forge-ui-material-glass) { background-color: var(--forge-ui-bg); background-image: none; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .forge-ui *, .forge-ui *::before, .forge-ui *::after, .forge-ui-dialog, .forge-ui-dialog::backdrop, .forge-ui-popover {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+  [data-lens] > .forge-ui-lens { scale: none; }
 }
 
 @media (forced-colors: active) {
@@ -1345,4 +1481,9 @@ textarea.forge-ui-control { min-height: 5.5rem; resize: vertical; }
   :is(.forge-ui-menu-item:focus-visible, .forge-ui-command-item[aria-selected="true"]) { outline: 2px solid Highlight; outline-offset: -2px; }
   .forge-ui-page[aria-current="page"] { border-color: Highlight; color: LinkText; }
   .forge-ui-tooltip { border: 1px solid ButtonText; }
+  :is(.forge-ui-lens, .forge-ui-slider-lens, .forge-ui-segmented-track, .forge-ui-material-glass) { backdrop-filter: none; -webkit-backdrop-filter: none; }
+  :is(.forge-ui-lens, .forge-ui-slider-lens) { background: Canvas; border: 2px solid Highlight; box-shadow: none; }
+  .forge-ui-material-glass { background: Canvas; border: 1px solid CanvasText; box-shadow: none; }
+  .forge-ui-material-sample { forced-color-adjust: none; }
+  .forge-ui-material-stage { border: 1px solid ButtonText; }
 }

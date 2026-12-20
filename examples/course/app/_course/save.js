@@ -3,7 +3,7 @@
 // game can start fresh with a message instead of crashing.
 export const SAVE_KEY = "beacon-course:save";
 export const SAVE_VERSION = 1;
-export const RENDERERS = ["three", "canvas2d"];
+export const RENDERERS = ["three", "babylon", "canvas2d"];
 
 const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 const finite = (v) => typeof v === "number" && Number.isFinite(v);

@@ -455,11 +455,12 @@ Single-html details:
 ```bash
 forge build --target single-html --offline   # or "build": { "offline": true }
 forge inspect dist/index.html                # the same analysis for any file; --json for machines
+forge inspect page.html --allow https://api.example.com/   # extra allowed prefixes (repeatable)
 ```
 
 - `forge inspect` unpacks a compressed script, then lists every `http(s)://` and `ws(s)://` URL in the code, styles and markup (XML namespaces on `www.w3.org` excepted, `data:` payloads skipped), each with a `class`:
-  - `reference`: inert text, never fetched. URLs inside JavaScript/CSS comments (`//`, `/* */`) and HTML comments, inside comments of code held in a string (a shader's `// https://…` line), and the built-in error-message prefixes `https://react.dev/errors/`, `https://reactjs.org/docs/error-decoder.html` and `https://web.dev/cross-origin-isolation-guide/` (React and onnxruntime-web only paste these into error and warning text).
-  - `allowed`: starts with a prefix in `build.offlineAllow` (e.g. `["https://api.example.com/"]`).
+  - `reference`: inert text, never fetched. URLs inside JavaScript/CSS comments (`//`, `/* */`) and HTML comments, inside comments of code held in a string (a shader's `// https://…` line), and the built-in error-message prefixes `https://react.dev/errors/`, `https://reactjs.org/docs/error-decoder.html`, `https://web.dev/cross-origin-isolation-guide/` and `https://emscripten.org/docs/getting_started/FAQ.html` (React, onnxruntime-web and Emscripten loaders only paste these into error and warning text).
+  - `allowed`: starts with a prefix in `build.offlineAllow` (e.g. `["https://api.example.com/"]`) or an `--allow` prefix. When the file is `<project>/dist/index.html` and `<project>/forge.config.json` exists, `forge inspect` applies its `build.offlineAllow` and prints which config it used (on stderr, so `--json` stays parseable), so it classifies the file as the build did.
   - `runtime`: everything else.
   No `runtime` URLs: `self-contained-offline`; otherwise `connected-client`. The table shows runtime URLs with the code around them and counts the others; `--json` keeps every URL with its class. React, three.js and onnxruntime-web apps need no `offlineAllow` entries.
 - An offline build fails when any URL is `runtime`. The error lists each URL with the code around it; `dist/index.html` is removed so no half-valid file is left. Bundle the resource locally, remove it, or allow it.

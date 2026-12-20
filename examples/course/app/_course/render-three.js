@@ -1,11 +1,15 @@
 // three.js renderer: WebGPU first, WebGL2 fallback, through forge:game's
 // createRenderer. Hemisphere + directional light with soft shadows, fog and
-// emissive pulsing beacons. Browser-only (not exercised by node tests).
+// emissive pulsing beacons loaded from app/assets/beacon.glb (bytes, no loader
+// dependency). Browser-only (not exercised by node tests).
 import * as THREE from "three/webgpu";
 import { createRenderer } from "forge:game";
 import { colliderBox } from "./scene.js";
 import { PLAYER_RADIUS } from "./sim.js";
-import { cameraPosition } from "./camera.js";
+import { cameraPosition, lookTarget, FOV_Y } from "./camera.js";
+import { parseGlb, loadBytes, fitScale, BEACON_SIZE } from "./glb.js";
+import { pickBeacon, rayFromPixel } from "./pick.js";
+import beaconUrl from "../assets/beacon.glb";
 
 function backendOf(renderer) {
   return "isWebGPUBackend" in renderer.backend && renderer.backend.isWebGPUBackend === true ? "webgpu" : "webgl";
@@ -13,13 +17,15 @@ function backendOf(renderer) {
 
 export function createThreeRenderer({ prefer = "auto" } = {}) {
   let renderer = null, world = null, view = null, player = null, lost = false, canvas = null;
-  const beacons = new Map();
+  let scene = null, last = null, highlighted = null, crateGeometry = null, crateMaterial = null, size = [1, 1], beaconScale = 1;
+  const beacons = new Map(), crates = new Map();
   let gate = null, beaconMaterial = null;
   const onLost = (event) => { event.preventDefault?.(); lost = true; };
   const self = {
-    backend: null, fallbackReason: null, canvas: null,
-    async mount(target, scene) {
-      canvas = target;
+    backend: null, fallbackReason: null, canvas: null, beaconWorldSize: null,
+    async mount(target, nextScene) {
+      canvas = target; scene = nextScene;
+      const glb = parseGlb(await loadBytes(beaconUrl));
       let triedWebGPU = false;
       const fresh = () => {
         if (!triedWebGPU) return canvas;
@@ -47,7 +53,7 @@ export function createThreeRenderer({ prefer = "auto" } = {}) {
       world = new THREE.Scene();
       world.background = new THREE.Color(0x0c0f18);
       world.fog = new THREE.Fog(0x0c0f18, 18, 46);
-      view = new THREE.PerspectiveCamera(50, 1, 0.1, 200);
+      view = new THREE.PerspectiveCamera(FOV_Y * 180 / Math.PI, 1, 0.1, 200);
       for (const light of scene.lights) {
         if (light.kind === "hemisphere") world.add(new THREE.HemisphereLight(light.color, light.ground, light.intensity));
         else if (light.kind === "ambient") world.add(new THREE.AmbientLight(light.color, light.intensity));
@@ -86,20 +92,37 @@ export function createThreeRenderer({ prefer = "auto" } = {}) {
       player.castShadow = true;
       world.add(player);
 
-      beaconMaterial = materials.beacon;
-      const orb = new THREE.IcosahedronGeometry(0.28, 2);
-      const ring = new THREE.TorusGeometry(0.5, 0.03, 8, 40);
+      beaconMaterial = materials.beacon.clone();
+      beaconMaterial.vertexColors = true;
+      const parts = glb.meshes.map((m) => {
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute("position", new THREE.BufferAttribute(m.positions, 3));
+        geometry.setAttribute("normal", new THREE.BufferAttribute(m.normals, 3));
+        geometry.setAttribute("color", new THREE.BufferAttribute(m.colors, 3));
+        geometry.setIndex(new THREE.BufferAttribute(m.indices, 1));
+        return { name: m.name, geometry, translation: m.translation };
+      });
+      const scale = beaconScale = fitScale(glb.bounds, BEACON_SIZE);
       for (const beacon of scene.beacons) {
         const group = new THREE.Group();
         group.position.set(...beacon.position);
-        const core = new THREE.Mesh(orb, beaconMaterial);
-        core.castShadow = true;
-        const halo = new THREE.Mesh(ring, beaconMaterial);
-        halo.rotation.x = Math.PI / 2;
-        group.add(core, halo);
+        group.scale.setScalar(scale);
+        for (const part of parts) {
+          const mesh = new THREE.Mesh(part.geometry, beaconMaterial);
+          mesh.name = part.name;
+          mesh.position.set(...part.translation);
+          mesh.castShadow = true;
+          group.add(mesh);
+        }
         world.add(group);
         beacons.set(beacon.id, group);
+        if (self.beaconWorldSize === null) {
+          const box = new THREE.Box3().setFromObject(group);
+          self.beaconWorldSize = Math.max(box.max.x - box.min.x, box.max.z - box.min.z);
+        }
       }
+      crateGeometry = new THREE.BoxGeometry(1, 1, 1);
+      crateMaterial = new THREE.MeshStandardMaterial({ color: 0xaa7846, roughness: 0.8, metalness: 0 });
 
       const [x0, z0, x1, z1] = colliderBox({ position: scene.exit.position, size: scene.exit.size });
       const h = scene.exit.size[1];
@@ -124,10 +147,16 @@ export function createThreeRenderer({ prefer = "auto" } = {}) {
       if (!renderer) return;
       renderer.setPixelRatio(dpr);
       renderer.setSize(width, height, false);
+      size = [width, height];
       view.aspect = width / height;
       view.updateProjectionMatrix();
     },
+    pick(x, y) {
+      return last && scene ? pickBeacon(rayFromPixel(last.camera, x, y, size[0], size[1]), scene, last.state) : null;
+    },
+    highlight(id) { highlighted = id; },
     render(state, camera, alpha) {
+      last = { state, camera };
       if (!renderer || lost) return;
       const t = Math.min(1, Math.max(0, alpha)), p = state.player;
       player.position.set(p.px + (p.x - p.px) * t, PLAYER_RADIUS + 0.25, p.pz + (p.z - p.pz) * t);
@@ -137,11 +166,24 @@ export function createThreeRenderer({ prefer = "auto" } = {}) {
         group.visible = !state.collected.includes(id);
         group.rotation.y = state.time * 1.5;
         group.children[0].position.y = 0.12 * pulse;
+        group.children[1].rotation.x = id === highlighted ? 0.6 + 0.3 * pulse : 0;
+        group.scale.setScalar(beaconScale * (id === highlighted ? 1.3 : 1));
+      }
+      for (const body of state.bodies ?? []) {
+        let mesh = crates.get(body.id);
+        if (!mesh) {
+          mesh = new THREE.Mesh(crateGeometry, crateMaterial);
+          mesh.castShadow = true; mesh.receiveShadow = true;
+          mesh.scale.set(...body.size);
+          world.add(mesh);
+          crates.set(body.id, mesh);
+        }
+        mesh.position.set(body.x, body.size[1] / 2, body.z);
       }
       gate.material.opacity = state.exitOpen ? 0.45 + 0.35 * pulse : 0.12;
       gate.material.emissiveIntensity = state.exitOpen ? 1.5 : 0.1;
       view.position.set(...cameraPosition(camera));
-      view.lookAt(camera.target[0], camera.target[1] + 0.5, camera.target[2]);
+      view.lookAt(...lookTarget(camera));
       renderer.render(world, view);
     },
     dispose() {
@@ -156,7 +198,7 @@ export function createThreeRenderer({ prefer = "auto" } = {}) {
         materials.forEach((m) => m.dispose());
       }
       renderer?.dispose();
-      renderer = null; world = null; beacons.clear();
+      renderer = null; world = null; beacons.clear(); crates.clear(); last = null; scene = null;
     },
   };
   return self;

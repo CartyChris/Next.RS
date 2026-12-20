@@ -49,6 +49,11 @@ pub const DOCS: &[(&str, &str, &str)] = &[
         "Games that build to one offline HTML file: the Beacon Course template and its testable structure",
         include_str!("../docs/GAME.md"),
     ),
+    (
+        "rattle",
+        "Opt-in Rattle tooling for the remaining_budget contract: doctor, init, check, report (no proof has run here)",
+        include_str!("../docs/RATTLE.md"),
+    ),
 ];
 
 pub fn document(requested: &str) -> Result<(&'static str, &'static str, &'static str)> {
@@ -429,6 +434,15 @@ fn tools() -> Value {
                 "output": { "type": "string", "description": "Output file. Default: next to the input" }
             }, "required": ["input"] },
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true }
+        },
+        {
+            "name": "forge_rattle_report",
+            "title": "Read a Rattle verdict",
+            "description": "Validate a Rattle module's proofs/verdict.json (made by `forge rattle init`) and return the report: the effective verdict (untrusted if axioms or --unproved/.dev options, stale if src/, specs/ or proofs/ changed), reasons and the imported claim. Read-only: runs nothing and proves nothing.",
+            "inputSchema": { "type": "object", "properties": {
+                "dir": { "type": "string", "description": "Module directory (contains MODULE.bazel)", "default": "." }
+            } },
+            "annotations": read_only
         }
     ])
 }
@@ -627,6 +641,10 @@ async fn call_tool(name: &str, args: &Value) -> Result<Value> {
             Ok(text_result(text, Some(value)))
         }
         "forge_pack" => pack(args).await,
+        "forge_rattle_report" => {
+            let report = crate::rattle::report(Path::new(arg_str(args, "dir").unwrap_or(".")))?;
+            Ok(text_result(report.human(), Some(serde_json::to_value(&report)?)))
+        }
         other => bail!("Unknown tool \"{other}\". Call tools/list for the available tools."),
     }
 }

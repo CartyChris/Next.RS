@@ -38,5 +38,7 @@ export { ActionFan } from "./fan";
 export type { ActionFanProps, FanAction } from "./fan";
 export { AppShell } from "./layout";
 export type { AppShellProps } from "./layout";
+export { MaterialPreview } from "./material";
+export type { MaterialPreviewProps, Material } from "./material";
 export { Hud, HudSlot, Bar } from "./game";
 export type { HudProps, HudSlotProps, HudPosition, BarProps } from "./game";

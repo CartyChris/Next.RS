@@ -1,0 +1,26 @@
+{
+  "name": "forge-python-lab",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "postinstall": "node tools/vendor-micropython.mjs",
+    "dev": "forge dev",
+    "build": "forge build --target single-html --offline",
+    "start": "forge start",
+    "test": "node --test test/*.test.mjs",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@micropython/micropython-webassembly-pyscript": "1.29.0-6",
+    "onnxruntime-web": "1.31.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "three": "0.180.0"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "pyodide": "314.0.8",
+    "typescript": "5.9.3"
+  }
+}

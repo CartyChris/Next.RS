@@ -1,10 +1,11 @@
 // One interface for every renderer:
-//   { backend, fallbackReason, mount(canvas, scene), render(state, camera, alpha), resize(w, h, dpr), dispose() }
+//   { backend, fallbackReason, mount(canvas, scene), render(state, camera, alpha), resize(w, h, dpr), dispose(),
+//     pick(x, y) -> beacon id | null, highlight(id | null) }   (pick.js has the shared math)
 // The host owns canvases (a canvas that held a WebGL/WebGPU context cannot become
 // 2D), disposes the previous renderer on every switch and falls back to Canvas2D
 // when three.js cannot start. The camera is passed in per frame and never owned.
 export function createRendererHost({ stage, makeCanvas, factories, onChange }) {
-  let current = null, generation = 0, size = null, disposed = false;
+  let current = null, generation = 0, size = null, disposed = false, highlighted = null;
 
   const tearDown = (entry) => {
     try { entry.renderer.dispose(); } finally { entry.canvas.remove(); }
@@ -48,11 +49,16 @@ export function createRendererHost({ stage, makeCanvas, factories, onChange }) {
       current = next;
       if (previous) tearDown(previous);
       if (size) current.renderer.resize(...size);
+      current.renderer.highlight?.(highlighted);
       const active = describe();
       onChange?.(active);
       return active;
     },
     render(state, camera, alpha) { current?.renderer.render(state, camera, alpha); },
+    /** Beacon id under a canvas pixel of the live renderer, or null. */
+    pick(x, y) { return current?.renderer.pick?.(x, y) ?? null; },
+    /** Highlight one beacon (null clears); kept across renderer switches. */
+    highlight(id) { highlighted = id; current?.renderer.highlight?.(id); },
     resize(width, height, dpr) { size = [width, height, dpr]; current?.renderer.resize(width, height, dpr); },
     dispose() {
       if (disposed) return;

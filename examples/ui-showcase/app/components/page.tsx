@@ -10,6 +10,7 @@ import {
 import { useSearchParams } from "forge:navigation";
 import { useEffect, useState } from "react";
 import anvil from "../_assets/anvil.svg";
+import { GlassLab } from "../_lib/glass-lab";
 import { useRelay } from "../_lib/relay-context";
 import { DEFAULT_PLAYGROUND, accents, sectionFor, sections, themeJsx, type Playground } from "../_lib/relay-state";
 
@@ -279,6 +280,10 @@ export default function Gallery() {
                   </HudSlot>
                 </Hud>
               </div>
+            </Section>
+
+            <Section id="glass">
+              <GlassLab />
             </Section>
           </Stack>
         </Container>

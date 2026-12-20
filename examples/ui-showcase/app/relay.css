@@ -633,6 +633,14 @@ body {
   overflow: hidden;
 }
 
+/* Glass interactions: a padded rust-glass surface, and a small Canvas2D scene under a HUD. */
+.relay-glass { padding: var(--forge-ui-space-4); border-radius: var(--forge-ui-radius-panel); }
+.relay-scene { position: relative; block-size: 16rem; border-radius: var(--forge-ui-radius-panel); overflow: hidden; background: #161022; }
+.relay-scene-canvas { display: block; inline-size: 100%; block-size: 100%; touch-action: manipulation; }
+/* While settings are open the scene is paused and takes no input. */
+.relay-scene-scrim { position: absolute; inset: 0; background: rgb(10 6 18 / 45%); }
+.relay-scene-settings { inline-size: min(18rem, 70vw); }
+
 /* The playground is a nested Theme: give it room so glass and dark looks read as a surface. */
 .relay-playground { padding-block: 1.5rem 2.5rem; margin-block: -1.5rem -2.5rem; }
 .relay-service-filter { max-inline-size: 24rem; }

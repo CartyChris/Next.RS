@@ -17,6 +17,12 @@
 - `forge new -t course`: Beacon Course, an original 3D course game (seeded solvable levels, deterministic fixed-step sim, versioned save/resume, three.js WebGPU→WebGL2 or Canvas2D renderer switchable live). docs/GAME.md.
 - `examples/ai-harness`: an offline document router running a real ONNX model (trained in numpy on original MIT data) on ONNX Runtime Web 1.31.1 in a worker, with parity tests against Python onnxruntime and redacted session export.
 - `forge test` skips files that import `node:` modules.
+- Forge UI: Tabs and SegmentedControl get a glass lens (press and drag previews the nearest enabled option, release commits once, Escape or pointercancel restores; native semantics, RTL, keys and disabled options kept). Slider gets a velocity lens and exact step/bound snapping. New `MaterialPreview`; every glass control takes `solid`, and reduced transparency, forced colors and missing `backdrop-filter` fall back to opaque.
+- Relay: "Glass interactions" section under rust-glass, with a HUD settings overlay that pauses a Canvas2D scene without a time jump.
+- Beacon Course: optional Babylon.js 9.40 renderer and Rapier 0.21 physics, each in its own offline single-HTML variant with its own lockfile (`examples/course/variants/`), plus a 23 kB Canvas2D-only variant; the default build and `forge new -t course` ship neither engine. A beacon GLB both 3D renderers load from embedded bytes; shared click-to-pick.
+- `examples/python-lab`: MicroPython (WASM) in a Worker inside one offline HTML file builds seeded three.js geometry and does the Python pre/post-processing around ONNX Runtime Web, with timeout/cancel by restarting the worker, bounded output and Python line numbers. Pyodide 314.0.8 evaluated (boots offline in Node) but not embedded: single-HTML builds only start classic workers.
+- `forge rattle doctor|init|check|report` (opt-in, Rattle rev 3237c14) and the read-only MCP tool `forge_rattle_report`. Templates are not checked against upstream and no proof has run; `check` exits 3 with NOT RUN when no Bazel/x86-64/AVX2 runner is present.
+- `forge inspect --allow <prefix>` and automatic use of a project's `build.offlineAllow`.
 
 ## 2026-11-29 — Offline catalogs, native notes and procedural assets
 

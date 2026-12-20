@@ -21,6 +21,22 @@ export function moveVector({ right, forward, yaw }) {
   return { x: r * c - f * s, z: -r * s - f * c };
 }
 
+/** Velocity toward the stick direction, limited by ACCEL (or BRAKE with no input). Mutates `player`. */
+export function accelerate(player, input, dt) {
+  const dir = moveVector(input ?? {});
+  const active = dir.x !== 0 || dir.z !== 0;
+  const dvx = dir.x * MAX_SPEED - player.vx, dvz = dir.z * MAX_SPEED - player.vz;
+  const dv = Math.hypot(dvx, dvz), limit = (active ? ACCEL : BRAKE) * dt;
+  if (dv <= limit) { player.vx += dvx; player.vz += dvz; } else { player.vx += dvx / dv * limit; player.vz += dvz / dv * limit; }
+}
+
+/** The gate opens once every beacon is lit; standing inside an open gate wins. */
+export function exitState(collected, player, scene) {
+  const exitOpen = collected.length >= scene.beacons.length && scene.beacons.length > 0;
+  const [x0, z0, x1, z1] = colliderBox({ position: scene.exit.position, size: scene.exit.size });
+  return { exitOpen, won: exitOpen && player.x > x0 && player.x < x1 && player.z > z0 && player.z < z1 };
+}
+
 export function createSim(scene) {
   const [x, , z] = scene.spawn;
   return {
@@ -77,11 +93,7 @@ export function step(state, input, dt, scene) {
   const player = { ...state.player, px: state.player.x, pz: state.player.z };
   if (state.won) return { ...state, player: { ...player, vx: 0, vz: 0 } };
 
-  const dir = moveVector(input ?? {});
-  const active = dir.x !== 0 || dir.z !== 0;
-  const dvx = dir.x * MAX_SPEED - player.vx, dvz = dir.z * MAX_SPEED - player.vz;
-  const dv = Math.hypot(dvx, dvz), limit = (active ? ACCEL : BRAKE) * dt;
-  if (dv <= limit) { player.vx += dvx; player.vz += dvz; } else { player.vx += dvx / dv * limit; player.vz += dvz / dv * limit; }
+  accelerate(player, input, dt);
 
   const boxes = collidersOf(scene);
   const travel = Math.hypot(player.vx, player.vz) * dt;
@@ -98,9 +110,7 @@ export function step(state, input, dt, scene) {
     const dx = beacon.position[0] - player.x, dz = beacon.position[2] - player.z;
     if (dx * dx + dz * dz <= PICKUP_RADIUS * PICKUP_RADIUS) collected = [...collected, beacon.id];
   }
-  const exitOpen = collected.length >= scene.beacons.length && scene.beacons.length > 0;
-  const [x0, z0, x1, z1] = colliderBox({ position: scene.exit.position, size: scene.exit.size });
-  const won = exitOpen && player.x > x0 && player.x < x1 && player.z > z0 && player.z < z1;
+  const { exitOpen, won } = exitState(collected, player, scene);
   if (won) { player.vx = 0; player.vz = 0; }
   return { ...state, tick: state.tick + 1, time: state.time + dt, won, exitOpen, collected, player };
 }

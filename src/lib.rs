@@ -10,6 +10,7 @@ pub mod config;
 pub mod mcp;
 #[cfg(feature = "pack")]
 pub mod pack;
+pub mod rattle;
 pub mod render;
 pub mod routes;
 pub mod runtime;

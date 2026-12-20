@@ -71,6 +71,7 @@ export const sections: readonly Section[] = [
   { id: "status", title: "Status and data" },
   { id: "disclosure", title: "Disclosure and media" },
   { id: "hud", title: "Game HUD" },
+  { id: "glass", title: "Glass interactions" },
 ];
 
 export interface CatalogEntry {
@@ -111,6 +112,9 @@ export const catalog: readonly CatalogEntry[] = [
   { id: "image", name: "Image", section: "disclosure", keywords: "picture photo media responsive" },
   { id: "hud-overlay", name: "Hud", section: "hud", keywords: "game overlay score heads up display" },
   { id: "bar", name: "Bar", section: "hud", keywords: "game health meter energy" },
+  { id: "tabs", name: "Tabs", section: "glass", keywords: "tab views panels switch lens drag" },
+  { id: "material-preview", name: "MaterialPreview", section: "glass", keywords: "glass blur frosted tinted translucent material" },
+  { id: "hud-settings", name: "HudSlot", section: "glass", keywords: "game settings overlay pause menu canvas" },
 ];
 
 /** The section a deep link (`?c=<id>`, a section or a component) points at. */

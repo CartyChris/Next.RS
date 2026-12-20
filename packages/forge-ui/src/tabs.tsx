@@ -1,5 +1,6 @@
 import { useId, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
+import { useLens } from "./lens";
 
 export interface TabItem {
   /** Unique across this tab list. */
@@ -15,10 +16,16 @@ export interface TabsProps {
   defaultValue?: string;
   value?: string;
   onValueChange?: (value: string) => void;
+  /** Draw the tab list and its lens opaque, even under `surface="glass"`. */
+  solid?: boolean;
   className?: string;
 }
 
-export function Tabs({ items, label, defaultValue, value, onValueChange, className }: TabsProps) {
+/**
+ * Tabs with a glass lens: press and drag across the list to preview a tab, release to pick it,
+ * Escape or a cancelled pointer to keep the current one. Arrow keys, Home and End as usual.
+ */
+export function Tabs({ items, label, defaultValue, value, onValueChange, solid, className }: TabsProps) {
   const id = useId();
   const [internalValue, setInternalValue] = useState(defaultValue);
   const buttons = useRef<Array<HTMLButtonElement | null>>([]);
@@ -31,6 +38,16 @@ export function Tabs({ items, label, defaultValue, value, onValueChange, classNa
     if (value === undefined) setInternalValue(nextValue);
     onValueChange?.(nextValue);
   }
+
+  const lens = useLens<HTMLDivElement>({
+    selector: ":scope > .forge-ui-tab",
+    disabled: items.map((item) => Boolean(item.disabled)),
+    selected: () => selectedIndex ?? -1,
+    onCommit(index) {
+      buttons.current[index]?.focus();
+      select(index);
+    },
+  });
 
   function handleKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -65,8 +82,10 @@ export function Tabs({ items, label, defaultValue, value, onValueChange, classNa
   if (!items.length) return null;
 
   return (
-    <div className={className ? `forge-ui-tabs ${className}` : "forge-ui-tabs"}>
-      <div className="forge-ui-tab-list" role="tablist" aria-label={label}>
+    <div className={className ? `forge-ui-tabs ${className}` : "forge-ui-tabs"} data-solid={solid || undefined}>
+      <div ref={lens.track} className="forge-ui-tab-list" role="tablist" aria-label={label}
+        data-lens={lens.dragging ? "lifted" : undefined} {...lens.trackProps}>
+        <span ref={lens.lens} className="forge-ui-lens" aria-hidden="true" />
         {items.map((item, index) => (
           <button
             key={item.value}
@@ -76,6 +95,7 @@ export function Tabs({ items, label, defaultValue, value, onValueChange, classNa
             type="button"
             role="tab"
             aria-selected={index === selectedIndex}
+            data-preview={index === lens.preview || undefined}
             aria-controls={`${id}-panel-${index}`}
             tabIndex={index === selectedIndex ? 0 : -1}
             disabled={item.disabled}

@@ -3,9 +3,9 @@
 
 use std::collections::BTreeMap;
 use std::io::Read as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use base64::Engine as _;
 use serde::Serialize;
 
@@ -99,6 +99,9 @@ const INERT_PREFIXES: &[&str] = &[
     "https://reactjs.org/docs/error-decoder.html",
     // onnxruntime-web `console.warn` when `numThreads > 1` without cross-origin isolation.
     "https://web.dev/cross-origin-isolation-guide/",
+    // Emscripten loaders (e.g. @micropython/micropython-webassembly-pyscript 1.29.0-6,
+    // micropython.mjs:1:8945): `err(`warning: Loading from a file URI … See https://emscripten.org/docs/…`)`.
+    "https://emscripten.org/docs/getting_started/FAQ.html",
 ];
 
 /// `.forge/build-report.json` for a single-html build.
@@ -170,6 +173,22 @@ pub fn packages(root: &Path, modules: &[(String, usize)]) -> Vec<Package> {
     let mut out: Vec<Package> = out.into_iter().map(|(_, p)| p).collect();
     out.sort_by_key(|p| std::cmp::Reverse(p.bytes));
     out
+}
+
+/// `build.offlineAllow` of the project that built `file`, when `file` is
+/// `<project>/dist/index.html` and `<project>/forge.config.json` exists: the config's path
+/// and its prefixes. `forge inspect` applies them so it classifies a build as the build did.
+pub fn project_offline_allow(file: &Path) -> Result<Option<(PathBuf, Vec<String>)>> {
+    let file = std::fs::canonicalize(file).with_context(|| format!("reading {}", file.display()))?;
+    let dist = file.parent().filter(|_| file.file_name().is_some_and(|n| n == "index.html"));
+    let Some(project) = dist.filter(|d| d.file_name().is_some_and(|n| n == "dist")).and_then(Path::parent) else {
+        return Ok(None);
+    };
+    let path = project.join(crate::config::CONFIG_FILE);
+    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(None) };
+    let config: crate::config::Config =
+        serde_json::from_str(&text).with_context(|| format!("invalid {}", path.display()))?;
+    Ok(Some((path, config.build.offline_allow)))
 }
 
 pub fn inspect_html(html: &str) -> Result<Inspection> {

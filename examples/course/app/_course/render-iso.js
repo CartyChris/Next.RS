@@ -40,6 +40,7 @@ function pieces(node) {
 
 export function createIsoRenderer() {
   let canvas = null, ctx = null, scene = null, boxes = [], floor = null, light = [0.4, 0.8, 0.3], width = 1, height = 1;
+  let last = null, highlighted = null;
   const onLost = () => { ctx = null; };
   const onRestored = () => { ctx = canvas?.getContext("2d") ?? null; };
 
@@ -101,7 +102,20 @@ export function createIsoRenderer() {
       canvas.height = Math.max(1, Math.round(h * dpr));
       ctx?.setTransform(dpr, 0, 0, dpr, 0, 0);
     },
+    pick(x, y) {
+      if (!scene || !last) return null;
+      let best = null, bestD = Infinity;
+      for (const beacon of scene.beacons) {
+        if (last.state.collected.includes(beacon.id)) continue;
+        const s = projectIso(beacon.position, last.camera, width, height);
+        const d = Math.hypot(s.x - x, s.y - y);
+        if (d <= Math.max(12, s.scale * 0.6) && d < bestD) { bestD = d; best = beacon.id; }
+      }
+      return best;
+    },
+    highlight(id) { highlighted = id; },
     render(state, camera, alpha) {
+      last = { state, camera };
       if (!ctx || !scene) return;
       const t = Math.min(1, Math.max(0, alpha));
       const player = state.player;
@@ -156,7 +170,13 @@ export function createIsoRenderer() {
           g.addColorStop(0, "rgba(255,214,120,0.85)"); g.addColorStop(1, "rgba(255,176,46,0)");
           ctx.fillStyle = g; ctx.beginPath(); ctx.arc(s.x, s.y, glow, 0, Math.PI * 2); ctx.fill();
           ctx.fillStyle = "#fff2c4"; ctx.beginPath(); ctx.arc(s.x, s.y, r, 0, Math.PI * 2); ctx.fill();
+          if (beacon.id === highlighted) { ctx.strokeStyle = "#7ef0c8"; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(s.x, s.y, r * 2.2, 0, Math.PI * 2); ctx.stroke(); }
         });
+      }
+      for (const body of state.bodies ?? []) {
+        const [sx, sy, sz] = body.size;
+        items.push({ depth: projectIso([body.x, 0, body.z], camera, width, height).depth, draw: drawBox,
+          box: { min: [body.x - sx / 2, 0, body.z - sz / 2], max: [body.x + sx / 2, sy, body.z + sz / 2], color: [170, 120, 70] } });
       }
 
       const head = projectIso([px, 0.9, pz], camera, width, height);
@@ -177,7 +197,7 @@ export function createIsoRenderer() {
     dispose() {
       canvas?.removeEventListener("contextlost", onLost);
       canvas?.removeEventListener?.("contextrestored", onRestored);
-      canvas = null; ctx = null; scene = null; boxes = [];
+      canvas = null; ctx = null; scene = null; boxes = []; last = null;
     },
   };
 }
