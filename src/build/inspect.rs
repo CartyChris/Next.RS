@@ -282,6 +282,7 @@ pub fn inspect_html_with(html: &str, allow: &[String]) -> Result<Inspection> {
             }
             let class = if comments.iter().any(|&(a, b)| a <= start && start < b)
                 || INERT_PREFIXES.iter().any(|p| url.starts_with(p))
+                || schema_identifier(&blanked, start, end)
             {
                 UrlClass::Reference
             } else if allow.iter().any(|p| url.starts_with(p.as_str())) {
@@ -392,6 +393,38 @@ fn data_urls(text: &str) -> Vec<DataUrl> {
         from = end.max(from);
     }
     out
+}
+
+/// Whether the URL at `start..end` is a whole string (or `${}`-free template) that is the value of a `$schema` or `$id`
+/// key (JSON or a JS object literal, quoted or bare key) and nothing follows it in that value:
+/// a JSON-Schema identifier, never fetched.
+fn schema_identifier(text: &str, start: usize, end: usize) -> bool {
+    let b = text.as_bytes();
+    let Some(&quote) = start.checked_sub(1).and_then(|i| b.get(i)) else { return false };
+    if !b"\"'`".contains(&quote) || b.get(end) != Some(&quote) || (quote == b'`' && text[start..end].contains("${")) {
+        return false;
+    }
+    // The string is the whole value: next comes `,`, `}` or the end of the text.
+    if !text[end + 1..].trim_start().bytes().next().is_none_or(|c| c == b',' || c == b'}') {
+        return false;
+    }
+    let before = text[..start - 1].trim_end();
+    let Some(before) = before.strip_suffix(':') else { return false };
+    let key = before.trim_end();
+    let key = match key.as_bytes().last() {
+        Some(&q) if q == b'"' || q == b'\'' => {
+            let inner = &key[..key.len() - 1];
+            match inner.strip_suffix("$schema").or_else(|| inner.strip_suffix("$id")) {
+                Some(rest) => return rest.ends_with(q as char),
+                None => return false,
+            }
+        }
+        _ => key,
+    };
+    match key.strip_suffix("$schema").or_else(|| key.strip_suffix("$id")) {
+        Some(rest) => !rest.bytes().last().is_some_and(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'$'),
+        None => false,
+    }
 }
 
 /// Byte ranges matching `(?:https?|wss?)://[A-Za-z0-9.\-:\[\]]+[^\s"'`<>)\\]*`.
@@ -837,5 +870,34 @@ mod tests {
         assert_eq!(classes(&i), [("https://api.example.com/v1", UrlClass::Runtime)]);
         assert_eq!(i.urls[0].count, 2);
         assert!(i.urls[0].context.contains("fetch("), "{}", i.urls[0].context);
+    }
+
+    #[test]
+    fn json_schema_identifiers_are_references() {
+        let js = concat!(
+            r#"const a = {"$schema": "https://json-schema.org/draft/2020-12/schema", "$id":"https://x.example/s.json"};"#,
+            r#"const b = {$schema: 'https://b.example/schema', $id : "https://b.example/id"};"#,
+            r#"const c = {"schema": "https://c.example/notkey", x$id: "https://c.example/x"}; fetch("https://c.example/f");"#,
+            r#"const d = {"$id": "https://d.example/" + p};"#,
+            "const e = {$schema:`https://e.example/minified`,$id:`https://e.example/${v}`};",
+        );
+        let html = format!("<html><body><script>{js}</script></body></html>");
+        let i = inspect_html(&html).unwrap();
+        let mut got = classes(&i);
+        got.sort();
+        let mut want = vec![
+            ("https://json-schema.org/draft/2020-12/schema", UrlClass::Reference),
+            ("https://x.example/s.json", UrlClass::Reference),
+            ("https://b.example/schema", UrlClass::Reference),
+            ("https://b.example/id", UrlClass::Reference),
+            ("https://c.example/notkey", UrlClass::Runtime),
+            ("https://c.example/x", UrlClass::Runtime),
+            ("https://c.example/f", UrlClass::Runtime),
+            ("https://d.example/", UrlClass::Runtime),
+            ("https://e.example/minified", UrlClass::Reference),
+            ("https://e.example/${v}", UrlClass::Runtime),
+        ];
+        want.sort();
+        assert_eq!(got, want);
     }
 }

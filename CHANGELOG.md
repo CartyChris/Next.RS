@@ -30,6 +30,10 @@
 - `request.remoteAddress`: the TCP peer IP for API and socket routes; never read from forwarded headers.
 - Offline single-HTML: inline scripts are LF-normalised before hashing; a NUL byte fails the build with its offset. `forge inspect` counts comments inside strings only in template literals.
 - `forge rattle`: rejects symlinked input roots, non-regular files and a symlinked run log.
+- `forge doctor [--json] [--feature <name>] [--target <t>]`: each feature's prerequisites with exact fix commands, and an early check of the project's config against the target.
+- `forge new -t ai-harness` (offline ONNX document router); templates can carry binary files, written byte-exact.
+- `forge inspect`: `$schema`/`$id` identifiers are references, so `forge new -t pocket` builds `--offline` with no config.
+- Docs: QUICKSTART, MAC_CHECKS runbook, RELEASE_MATRIX, generated third-party license inventory (`scripts/license-inventory.mjs`). Tests: `tests/browser/offline-demos.mjs` opens each demo over file:// with external requests blocked, runs a smoke per demo, checks that corrupted WASM shows an error, and saves screenshots.
 
 ## 2026-11-29 — Offline catalogs, native notes and procedural assets
 

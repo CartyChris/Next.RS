@@ -175,6 +175,18 @@ enum Command {
         #[arg(long, short)]
         port: Option<u16>,
     },
+    /// What this machine needs per feature (node, wasm target, Playwright, Tauri...), each with
+    /// the exact fix; inside a project, also checks forge.config.json against --target. Exits 0.
+    Doctor {
+        #[arg(long)]
+        json: bool,
+        /// Check one feature only.
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(nextrs::doctor::FEATURES))]
+        feature: Option<String>,
+        /// Target to check the current project's config against.
+        #[arg(long, short, default_value = "server")]
+        target: Target,
+    },
     /// Opt-in tooling for proving the remaining_budget contract with Anthropic Rattle (unaudited
     /// research software). Proofs need an isolated x86-64 Linux runner; see `forge docs --read rattle`.
     Rattle {
@@ -342,6 +354,14 @@ async fn run(cli: Cli) -> Result<()> {
             let code = rattle(command)?;
             if code != 0 {
                 std::process::exit(code);
+            }
+        }
+        Command::Doctor { json, feature, target } => {
+            let report = nextrs::doctor::run(&std::env::current_dir()?, feature.as_deref(), target);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", report.human());
             }
         }
         Command::New { dir, template } => {

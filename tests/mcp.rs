@@ -120,6 +120,8 @@ fn mcp_session_over_stdio() {
     assert!(!error && card.contains("app/catalog.json") && !card.contains("## Native notes"));
     let (_, pocket, error) = s.tool("forge_new", json!({ "dir": "catalog", "template": "pocket" }));
     assert!(!error && pocket["nextCommands"] == json!(["forge test", "forge build --target single-html"]));
+    let (_, harness, error) = s.tool("forge_new", json!({ "dir": "harness", "template": "ai-harness" }));
+    assert!(!error && harness["files"].as_array().unwrap().contains(&json!("model/model.onnx")), "{harness}");
     let (section, _, _) = s.tool("forge_docs_read", json!({ "doc": "design", "section": "what to avoid" }));
     assert!(section.contains("Emoji"), "{section}");
     let (models, _, is_error) =

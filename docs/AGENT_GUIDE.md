@@ -21,7 +21,7 @@ forge build                           # or --target static | single-html
 forge inspect dist/index.html         # what a single file contains and which URLs it reaches (--json)
 ```
 
-Templates: `starter` (app shell on `forge:ui`; the default choice for applications), `react`, `jsx`, `vanilla`, `three` (3D game), `models` (Rust/WASM procedural 3D editor), `pixel` (self-saving single file), `ai` (chat), `arena` (multiplayer). `models` requires Cargo and `rustup target add wasm32-unknown-unknown`; use `npm ci` for its locked dependencies. `forge new --help` lists them.
+Templates: `starter` (app shell on `forge:ui`; the default choice for applications), `react`, `jsx`, `vanilla`, `three` (3D game), `models` (Rust/WASM procedural 3D editor), `pixel` (self-saving single file), `ai` (chat), `arena` (multiplayer), `course` (3D course game, single HTML), `ai-harness` (offline ONNX document router, single HTML). `models` requires Cargo and `rustup target add wasm32-unknown-unknown`; use `npm ci` for its locked dependencies. `forge new --help` lists them.
 
 Find things instead of guessing:
 

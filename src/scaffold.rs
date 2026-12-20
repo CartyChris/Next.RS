@@ -137,7 +137,26 @@ pub const TEMPLATES: &[(&str, &str, Files)] = &[
             "app/_game/sim.ts", "app/_game/brain.ts", "app/_game/room.ts", "app/_game/commentary.ts", "app/_game/registry.ts", "app/_game/client.ts",
             "app/_game/view.ts", "app/_game/preview.ts", "app/_game/evolve.worker.ts", "app/_game/floor.frag", "app/_game/floor.vert"),
     ),
+    (
+        "ai-harness",
+        "offline AI harness: ONNX document router in a worker, redaction, hosted-provider adapters, single HTML",
+        files!("ai-harness": "README.md", "package.json", "package-lock.json", "forge.config.json", "tsconfig.json",
+            "app/page.tsx", "app/layout.tsx", "app/harness.css", "app/router.worker.ts", "app/sample.md",
+            "app/_harness/connected.tsx", "app/_harness/preprocess.d.ts", "app/_harness/preprocess.js",
+            "app/_harness/protocol.ts", "app/_harness/redact.d.ts", "app/_harness/redact.js",
+            "app/_harness/router-core.d.ts", "app/_harness/router-core.js",
+            "model/MODEL_LICENSE", "model/labels.json", "model/model-manifest.json", "model/preprocess.json",
+            "model/vectors.json", "model/vocab.json",
+            "test/built.test.mjs", "test/parity.test.mjs", "test/preprocess.test.mjs", "test/redact.test.mjs",
+            "tools/data.jsonl", "tools/test_train.py", "tools/train.py"),
+    ),
 ];
+
+type Binary = &'static [(&'static str, &'static [u8])];
+
+/// Binary files per template, embedded with `include_bytes!` and written byte-exact.
+pub const BINARY_FILES: &[(&str, Binary)] =
+    &[("ai-harness", &[("model/model.onnx", include_bytes!("../examples/ai-harness/model/model.onnx"))])];
 
 const GITIGNORE: &str = "node_modules\n.forge\ndist\ntarget\n.env\n";
 
@@ -159,6 +178,7 @@ pub fn next_commands(template: &str) -> &'static [&'static str] {
         }
         "native" => &["npm ci", "npm run desktop:dev"],
         "course" => &["npm ci", "npm test", "forge dev"],
+        "ai-harness" => &["npm ci", "npm test", "forge build --target single-html --offline"],
         _ => &["npm install", "forge dev"],
     }
 }
@@ -175,6 +195,13 @@ pub fn create(dir: &Path, template: &str) -> Result<()> {
         let path = dir.join(rel);
         std::fs::create_dir_all(path.parent().unwrap())?;
         std::fs::write(&path, contents).with_context(|| format!("writing {}", path.display()))?;
+    }
+    for (_, binaries) in BINARY_FILES.iter().filter(|(name, _)| *name == template) {
+        for (rel, bytes) in binaries.iter() {
+            let path = dir.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            std::fs::write(&path, bytes).with_context(|| format!("writing {}", path.display()))?;
+        }
     }
     std::fs::write(dir.join(".gitignore"), GITIGNORE)?;
     std::fs::write(dir.join("AGENTS.md"), AGENT_GUIDE)?;

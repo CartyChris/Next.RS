@@ -37,7 +37,7 @@ my-app/
   dist/                static and single-html output (generated)
 ```
 
-Run `forge new my-app --template <starter|react|jsx|vanilla|three|models|pixel|ai|arena>` to start from a working example. `starter` is an application shell built on `forge:ui`; `models` is a Rust/WASM procedural model editor. Every new project also gets an `AGENTS.md` (the [agent guide](AGENT_GUIDE.md)) and a `.mcp.json` that registers `forge mcp`, so a coding agent that opens the project knows the framework.
+Run `forge new my-app --template <starter|react|jsx|vanilla|three|models|pixel|ai|arena|course|ai-harness>` to start from a working example. `starter` is an application shell built on `forge:ui`; `models` is a Rust/WASM procedural model editor. Every new project also gets an `AGENTS.md` (the [agent guide](AGENT_GUIDE.md)) and a `.mcp.json` that registers `forge mcp`, so a coding agent that opens the project knows the framework.
 
 ## Routing
 
