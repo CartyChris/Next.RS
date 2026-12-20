@@ -58,13 +58,13 @@ export function match(pathname) {
 // Where are we? In hash mode the app path lives after `#`.
 function here() {
   if (rt.mode !== "hash") return { pathname: normalize(location.pathname), search: location.search };
-  const u = new URL(location.hash.slice(1) || "/", "http://x");
+  const u = new URL(location.hash.slice(1) || "/", "file:///");
   return { pathname: normalize(u.pathname), search: u.search };
 }
 
 function parse(to) {
   if (rt.mode === "hash") {
-    const u = new URL(String(to).replace(/^#/, ""), `http://x${here().pathname}`);
+    const u = new URL(String(to).replace(/^#/, ""), `file://${here().pathname}`);
     return { pathname: normalize(u.pathname), search: u.search, hash: "", external: false };
   }
   const u = new URL(to, location.href);

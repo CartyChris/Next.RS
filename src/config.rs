@@ -190,6 +190,22 @@ pub struct BuildConfig {
     pub define: BTreeMap<String, String>,
     /// Rust libraries compiled before bundling and imported as `forge:wasm/<name>`.
     pub wasm: Vec<WasmConfig>,
+    /// single-html: fail the build on any runtime URL and pin the script with a CSP `<meta>`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub offline: bool,
+    /// URL prefixes an offline build may still reference, e.g. `"https://api.example.com/"`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub offline_allow: Vec<String>,
+    /// single-html: size limits for the output file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget: Option<Budget>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct Budget {
+    pub max_bytes: Option<u64>,
+    pub max_gzip_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

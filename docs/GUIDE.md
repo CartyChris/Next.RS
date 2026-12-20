@@ -428,6 +428,20 @@ Single-html details:
 - `public/` is not included; import assets from code so they are inlined.
 - Dynamic `import()` of app code is not allowed (everything is one script).
 - `import.meta.env.TARGET` is `"single-html"` (or `"server"` / `"static"`), a build-time constant.
+- Every single-html build writes `.forge/build-report.json`: total and gzip size, sections (CSS, boot data, script, unpacked JS), inlined `data:` payloads per MIME type and duplicates, workers, WASM, runtime URLs with context, the largest modules and their npm packages (version, license), and the budget result. `forge build` prints `Report: .forge/build-report.json · <classification> · N runtime URLs`.
+
+### Strict offline single-HTML
+
+```bash
+forge build --target single-html --offline   # or "build": { "offline": true }
+forge inspect dist/index.html                # the same analysis for any file; --json for machines
+```
+
+- `forge inspect` unpacks a compressed script, then lists every `http(s)://` and `ws(s)://` URL in the code, styles and markup (XML namespaces on `www.w3.org` excepted, `data:` payloads skipped). No URLs: `self-contained-offline`; otherwise `connected-client`.
+- An offline build fails when any such URL does not start with a prefix in `build.offlineAllow` (e.g. `["https://api.example.com/"]`). The error lists each URL with the code around it; `dist/index.html` is removed so no half-valid file is left. Bundle the resource locally, remove it, or allow it.
+- Offline files carry a Content-Security-Policy `<meta>` right after `<meta charset>`: `default-src 'none'`, the app script pinned by its `sha256` hash, `blob:` for the unpacked module and workers, `'wasm-unsafe-eval'`, inline styles, and `data:`/`blob:` for images, media, fonts and `connect-src`. `security.allowEval` adds `'unsafe-eval'`. Without `offline` the output is unchanged.
+- `--offline` and `build.offline` need `--target single-html`.
+- `"build": { "budget": { "maxBytes": 500000, "maxGzipBytes": 200000 } }` fails a single-html build that grows past either limit, naming the actual size and the three largest modules.
 
 ### Self-saving single files
 
@@ -556,7 +570,10 @@ Types are written to `.forge/types/` (`forge.d.ts`, `forge-ui.d.ts` and configur
     "sourcemap": false,
     "compress": "auto",
     "define": { "__VERSION__": "\"1.0.0\"" },
-    "wasm": []
+    "wasm": [],
+    "offline": false,
+    "offlineAllow": [],
+    "budget": { "maxBytes": 500000, "maxGzipBytes": 200000 }
   }
 }
 ```

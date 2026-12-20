@@ -158,6 +158,9 @@ pub struct SingleFile<'a> {
     pub body: &'a str,
     /// Ship the script deflated and inflate it in the browser.
     pub compress: Compress,
+    /// Strict offline: a CSP `<meta>` that allows only this file's own script and inline data.
+    pub offline: bool,
+    pub allow_eval: bool,
 }
 
 /// `"auto"` compression applies from this script size, when it saves at least a quarter.
@@ -207,6 +210,36 @@ pub fn base122(bytes: &[u8]) -> String {
     out
 }
 
+/// The inverse of `base122`: `len` bytes from the text, or why the text is not valid.
+pub fn base122_decode(text: &str, len: usize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(len);
+    let (mut a, mut k) = (0u32, 0u32);
+    let mut put = |g: u32| {
+        a = ((a << 7) | g) & 16383;
+        k += 7;
+        if k > 7 {
+            k -= 8;
+            if out.len() < len {
+                out.push((a >> k) as u8);
+            }
+        }
+    };
+    for c in text.chars() {
+        let c = c as u32;
+        if c > 127 {
+            let illegal = B122_ILLEGAL.get(((c >> 7) as usize).wrapping_sub(1)).ok_or("character out of range")?;
+            put(u32::from(*illegal));
+            put(c & 127);
+        } else {
+            put(c);
+        }
+    }
+    if out.len() < len {
+        return Err(format!("{} of {len} bytes", out.len()));
+    }
+    Ok(out)
+}
+
 /// The inverse of `base122` in JS, as a statement that defines `b` (the bytes).
 fn base122_decoder(text: &str, len: usize) -> String {
     format!(
@@ -240,22 +273,42 @@ pub fn single_file_script(js: &str, compress: Compress, id: Option<&str>) -> (St
 
 impl SingleFile<'_> {
     pub fn render(&self) -> String {
+        let script = single_file_script(self.js, self.compress, Some(APP_SCRIPT_ID)).0;
         let mut out = String::with_capacity(self.js.len() + self.css.len() + self.body.len() + 1024);
-        let _ = write!(
-            out,
-            r#"<!doctype html><html lang="{}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">{}"#,
-            escape_html(self.lang),
-            self.head_tags
-        );
+        let _ = write!(out, r#"<!doctype html><html lang="{}"><head><meta charset="utf-8">"#, escape_html(self.lang));
+        if self.offline {
+            let _ = write!(
+                out,
+                r#"<meta http-equiv="Content-Security-Policy" content="{}">"#,
+                offline_csp(&script, self.allow_eval)
+            );
+        }
+        let _ =
+            write!(out, r#"<meta name="viewport" content="width=device-width, initial-scale=1">{}"#, self.head_tags);
         if !self.css.is_empty() {
             let _ = write!(out, "<style>{}</style>", escape_inline_style(self.css));
         }
         let _ = write!(out, r#"<script type="application/json" id="{DATA_ID}">{}</script>"#, self.boot);
         let _ = write!(out, r#"</head><body><div id="{ROOT_ID}">{}</div>"#, self.body);
-        out.push_str(&single_file_script(self.js, self.compress, Some(APP_SCRIPT_ID)).0);
+        out.push_str(&script);
         out.push_str("</body></html>");
         out
     }
+}
+
+/// The strict offline policy: nothing loads from outside the file; the app script is pinned by hash.
+fn offline_csp(script_element: &str, allow_eval: bool) -> String {
+    use base64::Engine as _;
+    use sha2::Digest as _;
+    let text = &script_element[script_element.find('>').map_or(0, |i| i + 1)..];
+    let text = text.strip_suffix("</script>").unwrap_or(text);
+    let hash = base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(text.as_bytes()));
+    let eval = if allow_eval { " 'unsafe-eval'" } else { "" };
+    format!(
+        "default-src 'none'; script-src 'sha256-{hash}' blob: 'wasm-unsafe-eval'{eval}; worker-src blob:; \
+         style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; \
+         connect-src data: blob:; base-uri 'none'; form-action 'none'"
+    )
 }
 
 pub fn deflate(bytes: &[u8]) -> Vec<u8> {
@@ -332,6 +385,8 @@ mod tests {
             boot: "{}",
             body: "<main>hi</main>",
             compress: Compress::Auto,
+            offline: false,
+            allow_eval: false,
         }
         .render();
         assert!(html.contains("<style>body{color:red}</style>"));
@@ -388,6 +443,24 @@ mod tests {
             assert!(!text.chars().any(|c| matches!(c, '\0' | '\n' | '\r' | '"' | '\\' | '<')));
             assert!(text.len() <= bytes.len() * 8 / 7 + 2, "{} > 8/7 of {}", text.len(), bytes.len());
         }
+    }
+
+    #[test]
+    fn base122_decode_inverts_the_encoder() {
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        for len in [0usize, 1, 7, 8, 1000] {
+            let bytes: Vec<u8> = (0..len)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    x as u8
+                })
+                .collect();
+            assert_eq!(base122_decode(&base122(&bytes), len).unwrap(), bytes, "len {len}");
+        }
+        assert!(base122_decode("ab", 8).is_err(), "too short");
+        assert!(base122_decode("\u{0400}", 1).is_err(), "out of range");
     }
 
     #[test]

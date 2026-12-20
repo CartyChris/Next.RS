@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Added `forge inspect <file.html> [--json]`: section sizes, inlined `data:` payloads and duplicates, workers, WASM and runtime URLs of a single HTML file (compressed scripts are unpacked), classified as `self-contained-offline` or `connected-client`.
+- Added strict offline single-HTML builds: `forge build --target single-html --offline` or `build.offline` fails on any runtime URL not allowed by `build.offlineAllow`, removes the failed artifact, and adds a hash-pinned Content-Security-Policy `<meta>`.
+- Single-html builds write `.forge/build-report.json` (sizes, payloads, URLs, largest modules and npm packages with licenses) and enforce `build.budget` (`maxBytes`, `maxGzipBytes`).
+- Hash-mode routing resolves paths against `file:///` instead of a placeholder `http://` base, so the client runtime contains no network URL.
+
 ## 2026-11-29 — Offline catalogs, native notes and procedural assets
 
 - Added the dependency-free `pocket` template. Its JSON Schema, field-level validation and searchable catalog let a model customize one data file and build a standalone HTML app.

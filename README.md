@@ -8,6 +8,8 @@
 forge build                        # SSR server: forge start
 forge build --target static        # prerendered site for any static host
 forge build --target single-html   # one self-contained index.html that works offline, even from file://
+forge build --target single-html --offline   # …and fail if its code references any network URL
+forge inspect dist/index.html      # sizes, inlined payloads, workers, runtime URLs, offline or not
 ```
 
 The `forge` binary (~25 MB) contains the bundler ([Rolldown](https://rolldown.rs) + [Oxc](https://oxc.rs), in-process), a JavaScript engine for server rendering ([QuickJS](https://github.com/quickjs-ng/quickjs)), and an HTTP server ([Axum](https://github.com/tokio-rs/axum)). npm is used only to install packages.

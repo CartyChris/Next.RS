@@ -56,6 +56,17 @@ enum Command {
         /// Development build (no minification, sourcemaps).
         #[arg(long)]
         dev: bool,
+        /// single-html: fail on any runtime URL not in build.offlineAllow, and add a strict CSP.
+        #[arg(long)]
+        offline: bool,
+    },
+    /// Report what a single HTML file contains: section sizes, inlined payloads and duplicates,
+    /// workers, WASM, runtime URLs, and whether it runs fully offline.
+    Inspect {
+        file: PathBuf,
+        /// Print JSON instead of a table.
+        #[arg(long)]
+        json: bool,
     },
     /// Serve a `server` build from .forge/.
     Start {
@@ -227,8 +238,14 @@ async fn run(cli: Cli) -> Result<()> {
                 other => anyhow::bail!("forge dev serves the server or single-html target, not {}", other.as_str()),
             }
         }
-        Command::Build { root, target, dev } => {
-            let project = Project::load(&root, target, if dev { Mode::Dev } else { Mode::Prod })?;
+        Command::Build { root, target, dev, offline } => {
+            let mut project = Project::load(&root, target, if dev { Mode::Dev } else { Mode::Prod })?;
+            if offline {
+                if target != Target::SingleHtml {
+                    anyhow::bail!("--offline needs --target single-html");
+                }
+                project.config.build.offline = true;
+            }
             let result = build::build(&project).await?;
             for w in &result.warnings {
                 eprintln!("warn: {w}");
@@ -258,7 +275,25 @@ async fn run(cli: Cli) -> Result<()> {
             } else {
                 println!("→ {}", project.out_dir().display());
             }
+            if let Some(report) = &result.report {
+                let path = project.out_dir().join("build-report.json");
+                println!(
+                    "Report: {} · {} · {} runtime URLs",
+                    path.strip_prefix(&project.root).unwrap_or(&path).display(),
+                    report.inspection.classification,
+                    report.inspection.urls.len()
+                );
+            }
             println!("Built in {} ms", result.elapsed.as_millis());
+        }
+        Command::Inspect { file, json } => {
+            let html = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+            let inspection = build::inspect::inspect_html(&html)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&inspection)?);
+            } else {
+                println!("{}", inspection.human());
+            }
         }
         Command::Start { root, port, host } => {
             let project = Project::load(&root, Target::Server, Mode::Prod)?;

@@ -1,0 +1,168 @@
+//! Single-HTML inspection, strict offline builds, the build report and size budgets.
+
+mod common;
+
+use base64::Engine as _;
+use common::*;
+use nextrs::build::inspect::inspect_html;
+use nextrs::config::Target;
+use sha2::Digest as _;
+
+const LOGO: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'><rect width='4' height='4'/></svg>";
+const FETCHER: &str = "export function mount(el) { fetch(\"https://api.example.com/v1/items\").then((r) => r.json()).then((x) => { el.textContent = String(x.length); }); }";
+
+fn read(root: &std::path::Path, rel: &str) -> String {
+    std::fs::read_to_string(root.join(rel)).unwrap_or_else(|_| panic!("missing {rel}"))
+}
+
+fn report(root: &std::path::Path) -> serde_json::Value {
+    serde_json::from_str(&read(root, ".forge/build-report.json")).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inspect_round_trips_a_packed_single_html_build() {
+    let root = project(
+        "inspect",
+        &[
+            ("app/logo.svg", LOGO),
+            (
+                "app/page.js",
+                "import logo from './logo.svg';\nexport function mount(el) { el.innerHTML = `<img src=${logo}>`; }",
+            ),
+            ("app/style.css", "body { color: red; }"),
+            ("forge.config.json", r#"{"build":{"compress":true}}"#),
+        ],
+    );
+    build(&root, Target::SingleHtml).await.unwrap();
+    let html = read(&root, "dist/index.html");
+    let inspection = inspect_html(&html).unwrap();
+    assert_eq!(inspection.total_bytes, html.len());
+    assert!(inspection.sections.packed, "compress on packs the script");
+    assert!(inspection.sections.js_bytes > 0 && inspection.sections.script_bytes > 0);
+    assert_eq!(inspection.classification, "self-contained-offline", "{:?}", inspection.urls);
+    let svg = inspection.payloads.iter().find(|p| p.mime == "image/svg+xml").expect("svg payload");
+    assert_eq!((svg.count, svg.bytes), (1, LOGO.len()));
+    let report = report(&root);
+    assert_eq!(report["classification"], "self-contained-offline");
+    assert_eq!(report["target"], "single-html");
+    assert_eq!(report["totalBytes"], html.len());
+    assert!(report["gzipBytes"].as_u64().unwrap() > 0);
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_build_rejects_runtime_urls_and_leaves_no_artifact() {
+    let root = project("offline-fetch", &[("app/page.js", FETCHER)]);
+    build(&root, Target::SingleHtml).await.unwrap();
+    let report = report(&root);
+    assert_eq!(report["classification"], "connected-client");
+    let urls = report["urls"].as_array().unwrap();
+    assert!(urls.iter().any(|u| u["url"] == "https://api.example.com/v1/items" && u["host"] == "api.example.com"));
+    assert!(!read(&root, "dist/index.html").contains("Content-Security-Policy"), "no CSP when not offline");
+
+    std::fs::write(root.join("forge.config.json"), r#"{"build":{"offline":true}}"#).unwrap();
+    let err = format!("{:#}", build(&root, Target::SingleHtml).await.unwrap_err());
+    assert!(err.contains("https://api.example.com/v1/items"), "{err}");
+    assert!(err.contains("build.offlineAllow"), "{err}");
+    assert!(!root.join("dist/index.html").exists(), "a failed offline build leaves no artifact");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_allow_prefixes_pass_and_csp_hash_matches_the_app_script() {
+    let root = project(
+        "offline-allow",
+        &[
+            ("app/page.js", FETCHER),
+            ("forge.config.json", r#"{"build":{"offline":true,"offlineAllow":["https://api.example.com/"]}}"#),
+        ],
+    );
+    build(&root, Target::SingleHtml).await.unwrap();
+    let html = read(&root, "dist/index.html");
+    let meta_at = html.find(r#"<meta http-equiv="Content-Security-Policy" content=""#).expect("CSP meta");
+    assert_eq!(meta_at, html.find("<meta charset=\"utf-8\">").unwrap() + "<meta charset=\"utf-8\">".len());
+    let open = r#"<script type="module" id="__forge_app">"#;
+    let start = html.find(open).unwrap() + open.len();
+    let end = start + html[start..].find("</script>").unwrap();
+    let hash = base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(&html.as_bytes()[start..end]));
+    let csp_start = meta_at + r#"<meta http-equiv="Content-Security-Policy" content=""#.len();
+    let csp = &html[csp_start..csp_start + html[csp_start..].find('"').unwrap()];
+    assert!(csp.starts_with("default-src 'none'; script-src 'sha256-"), "{csp}");
+    assert!(csp.contains(&format!("'sha256-{hash}'")), "{csp} vs {hash}");
+    assert!(!csp.contains("'unsafe-eval'") && csp.contains("connect-src data: blob:"), "{csp}");
+    assert_eq!(report(&root)["offline"], true);
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn corrupt_packed_script_is_reported() {
+    let root = project(
+        "inspect-corrupt",
+        &[("app/page.js", FETCHER), ("forge.config.json", r#"{"build":{"compress":true}}"#)],
+    );
+    build(&root, Target::SingleHtml).await.unwrap();
+    let html = read(&root, "dist/index.html");
+    let start = html.find("const s=\"").unwrap() + 9;
+    let len = html[start..].find('"').unwrap();
+    let mut corrupt = html.clone();
+    let mid = (start + len / 2..).find(|&i| corrupt.is_char_boundary(i)).unwrap();
+    let cut = (mid..mid + 24).rfind(|&i| corrupt.is_char_boundary(i)).unwrap();
+    corrupt.replace_range(mid..cut, &"~".repeat(cut - mid));
+    let err = format!("{:#}", inspect_html(&corrupt).unwrap_err());
+    assert!(err.contains("packed app script is corrupt"), "{err}");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn duplicate_payloads_are_counted() {
+    let root = project(
+        "inspect-dupes",
+        &[
+            ("app/a.svg", LOGO),
+            ("app/b.svg", LOGO),
+            (
+                "app/page.js",
+                "import a from './a.svg';\nimport b from './b.svg';\nexport function mount(el) { el.innerHTML = `<img src=${a}><img src=${b}>`; }",
+            ),
+        ],
+    );
+    build(&root, Target::SingleHtml).await.unwrap();
+    let report = report(&root);
+    let dupes = report["duplicates"].as_array().unwrap();
+    assert_eq!(dupes.len(), 1, "{dupes:?}");
+    assert_eq!(dupes[0]["copies"], 2);
+    assert_eq!(dupes[0]["mime"], "image/svg+xml");
+    assert_eq!(report["duplicateBytes"], LOGO.len());
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn size_budgets_fail_the_build() {
+    let page = "export function mount(el) { el.textContent = 'hello budget'; }";
+    let root =
+        project("budget", &[("app/page.js", page), ("forge.config.json", r#"{"build":{"budget":{"maxBytes":1000}}}"#)]);
+    let err = format!("{:#}", build(&root, Target::SingleHtml).await.unwrap_err());
+    assert!(err.contains("budget") && err.contains("1000"), "{err}");
+    assert!(!root.join("dist/index.html").exists());
+    std::fs::write(
+        root.join("forge.config.json"),
+        r#"{"build":{"budget":{"maxBytes":10000000,"maxGzipBytes":10000000}}}"#,
+    )
+    .unwrap();
+    build(&root, Target::SingleHtml).await.unwrap();
+    assert_eq!(report(&root)["budget"]["ok"], true);
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_config_is_validated() {
+    let page = "export function mount(el) { el.textContent = 'x'; }";
+    let root =
+        project("offline-config", &[("app/page.js", page), ("forge.config.json", r#"{"build":{"ofline":true}}"#)]);
+    let err = format!("{:#}", build(&root, Target::SingleHtml).await.unwrap_err());
+    assert!(err.contains("unknown field"), "{err}");
+    std::fs::write(root.join("forge.config.json"), r#"{"build":{"offline":true}}"#).unwrap();
+    let err = format!("{:#}", build(&root, Target::Server).await.unwrap_err());
+    assert!(err.contains("--offline needs --target single-html"), "{err}");
+    std::fs::remove_dir_all(root).ok();
+}

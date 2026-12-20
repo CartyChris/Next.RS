@@ -10,6 +10,7 @@ pub mod analyze;
 pub mod bundle;
 pub mod generated;
 pub mod html;
+pub mod inspect;
 pub mod manifest;
 pub mod script;
 pub mod wasm;
@@ -51,6 +52,8 @@ pub struct BuildResult {
     /// Files a person ships (static and single-html targets): `(path, bytes)`.
     pub artifacts: Vec<(PathBuf, u64)>,
     pub elapsed: Duration,
+    /// single-html: what the file contains and reaches (also `.forge/build-report.json`).
+    pub report: Option<inspect::BuildReport>,
 }
 
 /// The analyzed route table: everything known before bundling.
@@ -284,6 +287,9 @@ pub async fn build(project: &Project) -> Result<BuildResult> {
     if project.target == Target::WasmHost {
         bail!("the wasm-host target is planned but not implemented yet (see docs/ROADMAP.md)");
     }
+    if project.config.build.offline && project.target != Target::SingleHtml {
+        bail!("--offline needs --target single-html (build.offline is set)");
+    }
     let plan = plan(project)?;
     wasm::compile(project).await?;
     let out_dir = project.out_dir();
@@ -469,6 +475,7 @@ async fn build_server(
         warnings: client.warnings,
         artifacts: Vec::new(),
         elapsed: Duration::ZERO,
+        report: None,
     })
 }
 
@@ -681,6 +688,7 @@ async fn build_static(
         warnings: client.warnings,
         artifacts,
         elapsed: Duration::ZERO,
+        report: None,
     })
 }
 
@@ -806,6 +814,8 @@ async fn build_single(
         boot: &boot,
         body: &body,
         compress: project.config.build.compress,
+        offline: project.config.build.offline,
+        allow_eval: project.config.security.allow_eval,
     }
     .render();
     let dist = project.dist_dir();
@@ -827,15 +837,78 @@ async fn build_single(
     let rel = path.strip_prefix(&project.root).unwrap_or(&path).to_string_lossy().into_owned();
     let capsule = Capsule::of(build_id, &project.root, &[rel])?;
     std::fs::write(project.out_dir().join("capsule.json"), serde_json::to_vec_pretty(&capsule)?)?;
+    let stats = BundleStats::of(Some(&client), server, &project.root);
+    let report = match single_report(project, &doc, &stats) {
+        Ok(report) => report,
+        Err(e) => {
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
+        }
+    };
     let assets = ClientAssets { entry: "inline".into(), css: None, preload: BTreeMap::new() };
     Ok(BuildResult {
         manifest: manifest(project, plan, build_id, assets),
         server_code,
-        stats: BundleStats::of(Some(&client), server, &project.root),
+        stats,
         warnings,
         artifacts: vec![(path, doc.len() as u64)],
         elapsed: Duration::ZERO,
+        report: Some(report),
     })
+}
+
+/// Inspect the single file, write `build-report.json`, then enforce `offline` and `budget`.
+fn single_report(project: &Project, doc: &str, stats: &BundleStats) -> Result<inspect::BuildReport> {
+    let build = &project.config.build;
+    let inspection = inspect::inspect_html(doc)?;
+    let gzip_bytes = manifest::gzip_len(doc.as_bytes());
+    let top_modules: Vec<(String, usize)> = stats.client.first().map(|c| c.modules.clone()).unwrap_or_default();
+    let budget = build.budget.clone().unwrap_or_default();
+    let over: Vec<String> =
+        [("maxBytes", budget.max_bytes, doc.len()), ("maxGzipBytes", budget.max_gzip_bytes, gzip_bytes)]
+            .into_iter()
+            .filter_map(|(name, limit, actual)| {
+                limit.filter(|&l| actual as u64 > l).map(|l| format!("{actual} bytes is over {name} {l}"))
+            })
+            .collect();
+    let report = inspect::BuildReport {
+        target: project.target.as_str(),
+        offline: build.offline,
+        gzip_bytes,
+        packages: inspect::packages(&project.root, &top_modules),
+        top_modules: top_modules
+            .iter()
+            .map(|(module, bytes)| inspect::ModuleSize { module: module.clone(), bytes: *bytes })
+            .collect(),
+        budget: inspect::BudgetReport {
+            max_bytes: budget.max_bytes,
+            max_gzip_bytes: budget.max_gzip_bytes,
+            ok: over.is_empty(),
+        },
+        inspection,
+    };
+    std::fs::write(project.out_dir().join("build-report.json"), serde_json::to_vec_pretty(&report)?)?;
+    if build.offline {
+        let blocked: Vec<String> = report
+            .inspection
+            .urls
+            .iter()
+            .filter(|u| !build.offline_allow.iter().any(|prefix| u.url.starts_with(prefix.as_str())))
+            .map(|u| format!("  {}  (…{}…)", u.url, u.context))
+            .collect();
+        if !blocked.is_empty() {
+            bail!(
+                "offline single-html build references {} runtime URL(s):\n{}\nbundle it locally, remove it, or add it to build.offlineAllow",
+                blocked.len(),
+                blocked.join("\n")
+            );
+        }
+    }
+    if !over.is_empty() {
+        let largest: Vec<String> = top_modules.iter().take(3).map(|(m, n)| format!("{m} ({n} bytes)")).collect();
+        bail!("single-html size budget exceeded: {}; largest modules: {}", over.join(", "), largest.join(", "));
+    }
+    Ok(report)
 }
 
 fn num_workers() -> usize {
