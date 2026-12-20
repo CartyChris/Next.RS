@@ -69,6 +69,15 @@ pub const TEMPLATES: &[(&str, &str, Files)] = &[
         files!("three-game": "package.json", "forge.config.json", "app/game.css", "app/orb.frag", "app/orb.vert", "app/page.js"),
     ),
     (
+        "course",
+        "3D course game: seeded levels, deterministic sim, save/resume, three.js WebGPU/WebGL2 or Canvas2D, single HTML",
+        files!("course": "README.md", "package.json", "package-lock.json", "forge.config.json", "app/page.js", "app/course.css",
+            "app/_course/scene.js", "app/_course/course.js", "app/_course/sim.js", "app/_course/save.js", "app/_course/camera.js",
+            "app/_course/runner.js", "app/_course/renderers.js", "app/_course/render-iso.js", "app/_course/render-three.js",
+            "test/scene.test.mjs", "test/course.test.mjs", "test/sim.test.mjs", "test/save.test.mjs", "test/camera.test.mjs",
+            "test/renderers.test.mjs", "test/runner.test.mjs"),
+    ),
+    (
         "models",
         "Rust/WASM procedural 3D models, WebGPU/WebGL2 viewer, GLB export, offline single HTML",
         model_files!(
@@ -144,6 +153,7 @@ pub fn next_commands(template: &str) -> &'static [&'static str] {
             &["rustup target add wasm32-unknown-unknown", "npm ci", "forge dev"]
         }
         "native" => &["npm ci", "npm run desktop:dev"],
+        "course" => &["npm ci", "npm test", "forge dev"],
         _ => &["npm install", "forge dev"],
     }
 }

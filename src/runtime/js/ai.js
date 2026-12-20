@@ -466,3 +466,20 @@ export async function* runAgent({ tools = {}, maxSteps = 8, messages = [], ...op
   }
   yield { type: "final", text: "", messages: history, steps: maxSteps, stop: "max_steps" };
 }
+
+const U32_MAX = 2 ** 32 - 1;
+
+/**
+ * Tokens left in a context window: `max(0, capacity - usage - reserve)` over unsigned 32-bit
+ * integers, as two saturating subtractions (the same rule as Rust's `budget::remaining_budget`).
+ * Throws `RangeError` naming the first argument that is not an integer in [0, 2^32-1].
+ */
+export function remainingBudget(capacity, usage, reserve) {
+  for (const [name, value] of [["capacity", capacity], ["usage", usage], ["reserve", reserve]]) {
+    if (!Number.isInteger(value) || value < 0 || value > U32_MAX) {
+      throw new RangeError(`remainingBudget: ${name} must be an integer in [0, 2^32-1], got ${String(value)}`);
+    }
+  }
+  // Each difference is exact in a double for these ranges; no sum of inputs is formed.
+  return Math.max(0, Math.max(0, capacity - usage) - reserve);
+}

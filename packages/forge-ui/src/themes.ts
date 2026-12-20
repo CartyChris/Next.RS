@@ -90,6 +90,20 @@ export const themes: readonly ThemePreset[] = /* themes:start */ [
     "description": "Always dark glass with an electric cyan accent and pill-shaped controls. For game menus, HUDs, launchers and playful apps.",
     "keywords": ["game", "gaming", "arcade", "neon", "playful", "fun", "hud", "launcher", "cyan", "electric", "esports"],
     "settings": { "theme": "dark", "accent": 205, "radius": "full", "density": "comfortable", "surface": "glass" }
+  },
+  {
+    "name": "rust-glass",
+    "label": "Rust glass",
+    "description": "Glass panels outlined by a narrow, lit ember edge over a barely tinted backdrop, with the Rust-orange accent and medium corners. For developer tools, consoles and dashboards that want depth without a wash of color.",
+    "keywords": ["rust", "glass", "ember", "orange", "copper", "lit edge", "illuminated", "glow", "outline", "subtle", "developer", "tool"],
+    "settings": {
+      "accent": "ember", "radius": "md", "density": "comfortable", "surface": "glass",
+      "tokens": {
+        "glass-tint": "0.4",
+        "glass-rim": "inset 0 0 0 1px color-mix(in oklab, var(--forge-ui-accent) 55%, transparent), inset 0 1px 0 color-mix(in oklab, var(--forge-ui-accent) 45%, white)",
+        "edge": "color-mix(in oklab, var(--forge-ui-accent) 30%, transparent)"
+      }
+    }
   }
 ] /* themes:end */;
 

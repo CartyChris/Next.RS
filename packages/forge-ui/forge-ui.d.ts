@@ -114,12 +114,14 @@ declare module "forge:ui/primitives" {
     export type Radius = "none" | "sm" | "md" | "lg" | "full";
     export type Density = "compact" | "comfortable" | "spacious";
     /** Design tokens that can be overridden per `Theme` (each maps to `--forge-ui-<name>`). */
-    export type ThemeToken = "font" | "font-mono" | "font-display" | "bg" | "surface" | "surface-raised" | "subtle" | "edge" | "control-edge" | "text" | "muted" | "focus" | "accent" | "accent-hover" | "on-accent" | "accent-soft" | "accent-text" | "radius" | "radius-panel" | "shadow" | "shadow-raised" | "control-size";
+    export type ThemeToken = "font" | "font-mono" | "font-display" | "bg" | "surface" | "surface-raised" | "subtle" | "edge" | "control-edge" | "text" | "muted" | "focus" | "accent" | "accent-hover" | "on-accent" | "accent-soft" | "accent-text" | "radius" | "radius-panel" | "shadow" | "shadow-raised" | "control-size"
+    /** With `surface="glass"`: the inset shadow that lights each pane's edge, and how strongly the backdrop is tinted (1 = default). */
+     | "glass-rim" | "glass-tint";
     export type ThemeTokens = Partial<Record<ThemeToken, string>>;
     export interface ThemeProps extends ComponentPropsWithRef<"div"> {
         /**
          * A named look from the catalog (`themes`): `"forge"`, `"liquid-glass"`, `"graphite"`,
-         * `"paper"`, `"clinic"`, `"midnight"`, `"terminal"`, `"arcade"`. Other props override it.
+         * `"paper"`, `"clinic"`, `"midnight"`, `"terminal"`, `"arcade"`, `"rust-glass"`. Other props override it.
          */
         preset?: string;
         /** `glass` draws panels translucent, blurring what is behind them. */
@@ -667,6 +669,57 @@ declare module "forge:ui/command" {
      */
     export function CommandPalette({ open, onOpenChange, commands, label, placeholder, empty, className, }: CommandPaletteProps): import("react").JSX.Element;
 }
+declare module "forge:ui/fan-state" {
+    export type FanPhase = "closed" | "opening" | "open" | "closing";
+    export interface FanState {
+        phase: FanPhase;
+    }
+    export type FanEvent = {
+        type: "toggle";
+    } | {
+        type: "close";
+    } | {
+        type: "settled";
+    } | {
+        type: "activate";
+        id: string;
+    };
+    export function fanReducer(state: FanState, event: FanEvent, { reducedMotion }?: {
+        reducedMotion?: boolean | undefined;
+    }): {
+        state: FanState;
+        fire?: string;
+    };
+    /** The trigger's `aria-expanded`; also whether the actions can be focused and activated. */
+    export function fanExpanded(phase: FanPhase): boolean;
+}
+declare module "forge:ui/fan" {
+    import type { ReactNode } from "react";
+    export interface FanAction {
+        /** Unique within the fan. */
+        id: string;
+        /** Shown on the action itself, so every action is labeled. */
+        label: string;
+        icon?: ReactNode;
+        onSelect: () => void;
+    }
+    export interface ActionFanProps {
+        actions: readonly FanAction[];
+        /** The "+" button's accessible name; also names the group of actions. */
+        label?: string;
+        /** Where the actions fan out to. */
+        direction?: "up" | "down";
+        /** Which edge of the button the actions line up with. */
+        align?: "start" | "end";
+        className?: string;
+    }
+    /**
+     * An expanding action button: a "+" that separates into labeled actions and fuses back
+     * when closed. Escape and a click outside close it, focus returns to the button, hidden
+     * actions are inert, and one opening runs at most one action.
+     */
+    export function ActionFan({ actions, label, direction, align, className }: ActionFanProps): import("react").JSX.Element;
+}
 declare module "forge:ui/layout" {
     import type { ReactNode } from "react";
     export interface AppShellProps {
@@ -745,6 +798,8 @@ declare module "forge:ui" {
     export type { TableProps, Column, TableSort } from "forge:ui/data";
     export { CommandPalette } from "forge:ui/command";
     export type { CommandPaletteProps, Command } from "forge:ui/command";
+    export { ActionFan } from "forge:ui/fan";
+    export type { ActionFanProps, FanAction } from "forge:ui/fan";
     export { AppShell } from "forge:ui/layout";
     export type { AppShellProps } from "forge:ui/layout";
     export { Hud, HudSlot, Bar } from "forge:ui/game";

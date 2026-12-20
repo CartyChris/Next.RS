@@ -34,6 +34,8 @@ export { Table } from "./data";
 export type { TableProps, Column, TableSort } from "./data";
 export { CommandPalette } from "./command";
 export type { CommandPaletteProps, Command } from "./command";
+export { ActionFan } from "./fan";
+export type { ActionFanProps, FanAction } from "./fan";
 export { AppShell } from "./layout";
 export type { AppShellProps } from "./layout";
 export { Hud, HudSlot, Bar } from "./game";

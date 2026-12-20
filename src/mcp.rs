@@ -44,6 +44,11 @@ pub const DOCS: &[(&str, &str, &str)] = &[
         "Rust/WASM and Three.js renderers, Python/OBJ meshes, offline models and mobile controls",
         include_str!("../docs/MODELS.md"),
     ),
+    (
+        "game",
+        "Games that build to one offline HTML file: the Beacon Course template and its testable structure",
+        include_str!("../docs/GAME.md"),
+    ),
 ];
 
 pub fn document(requested: &str) -> Result<(&'static str, &'static str, &'static str)> {
@@ -358,7 +363,7 @@ fn tools() -> Value {
         {
             "name": "forge_ui_themes",
             "title": "Find a forge:ui theme",
-            "description": "The catalog of named looks for forge:ui (`<Theme preset=\"…\">`): forge, liquid-glass, graphite, paper, clinic, midnight, terminal, arcade. Pass `query` with the words the user used (\"frosted Apple-style glass\", \"dense admin\", \"playful game menu\") to get the best matches, each with its settings and how to customize it further.",
+            "description": "The catalog of named looks for forge:ui (`<Theme preset=\"…\">`): forge, liquid-glass, graphite, paper, clinic, midnight, terminal, arcade, rust-glass. Pass `query` with the words the user used (\"frosted Apple-style glass\", \"dense admin\", \"playful game menu\") to get the best matches, each with its settings and how to customize it further.",
             "inputSchema": { "type": "object", "properties": {
                 "query": { "type": "string", "description": "A look described in plain words. Omit to list every theme." }
             } },

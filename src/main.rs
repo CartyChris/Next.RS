@@ -277,11 +277,13 @@ async fn run(cli: Cli) -> Result<()> {
             }
             if let Some(report) = &result.report {
                 let path = project.out_dir().join("build-report.json");
+                let runtime = report.inspection.runtime_urls();
                 println!(
-                    "Report: {} · {} · {} runtime URLs",
+                    "Report: {} · {} · {} runtime URL{}",
                     path.strip_prefix(&project.root).unwrap_or(&path).display(),
                     report.inspection.classification,
-                    report.inspection.urls.len()
+                    runtime,
+                    if runtime == 1 { "" } else { "s" }
                 );
             }
             println!("Built in {} ms", result.elapsed.as_millis());

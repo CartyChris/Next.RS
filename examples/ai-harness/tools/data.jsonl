@@ -1,0 +1,200 @@
+{"text": "Find recent papers on battery recycling methods", "label": "search"}
+{"text": "Look up the opening hours of the city library", "label": "search"}
+{"text": "Search for hiking trails near the lake with easy grades", "label": "search"}
+{"text": "Where can I buy replacement filters for this water jug", "label": "search"}
+{"text": "Find the documentation page for the deploy command", "label": "search"}
+{"text": "Look for vegetarian restaurants open late downtown", "label": "search"}
+{"text": "Search the archive for last year's budget memo", "label": "search"}
+{"text": "Who wrote the novel about the lighthouse keeper", "label": "search"}
+{"text": "Find a used road bike under four hundred dollars", "label": "search"}
+{"text": "Look up the population of the largest coastal towns", "label": "search"}
+{"text": "Search for reviews of noise cancelling headphones", "label": "search"}
+{"text": "Find the contact page for the regional water board", "label": "search"}
+{"text": "Where is the nearest pharmacy that is open now", "label": "search"}
+{"text": "Locate the original source of this famous quote", "label": "search"}
+{"text": "Find articles comparing heat pumps and gas boilers", "label": "search"}
+{"text": "Search the wiki for the onboarding checklist", "label": "search"}
+{"text": "Look up which trains run to the airport on Sunday", "label": "search"}
+{"text": "Find tutorials about knitting a basic scarf", "label": "search"}
+{"text": "Search for open datasets about urban tree cover", "label": "search"}
+{"text": "Which museums have free entry on the first Friday", "label": "search"}
+{"text": "Find the manual for the old espresso machine", "label": "search"}
+{"text": "Look up the definition of the word ephemeral", "label": "search"}
+{"text": "Search for flights to Lisbon in early spring", "label": "search"}
+{"text": "Find forum threads about fixing a squeaky door hinge", "label": "search"}
+{"text": "Where can I find the release notes for version two", "label": "search"}
+{"text": "Look up the best time of year to visit the fjords", "label": "search"}
+{"text": "Search my notes for anything about the garden plan", "label": "search"}
+{"text": "Find suppliers of recycled cardboard packaging", "label": "search"}
+{"text": "Look up the history of the old stone bridge", "label": "search"}
+{"text": "Search for podcasts about ancient maritime trade", "label": "search"}
+{"text": "Find a recipe site with gluten free bread options", "label": "search"}
+{"text": "Look up who maintains the open source parser library", "label": "search"}
+{"text": "Search for news about the new transit line opening", "label": "search"}
+{"text": "Find the email thread where we discussed the logo", "label": "search"}
+{"text": "Look up the rules for the regional chess tournament", "label": "search"}
+{"text": "Search for apartments with a balcony near the park", "label": "search"}
+{"text": "Find the official guide to renewing a library card", "label": "search"}
+{"text": "Where do I find the warranty terms for my laptop", "label": "search"}
+{"text": "Look up translations of the phrase good morning", "label": "search"}
+{"text": "Search for the cheapest place to print posters", "label": "search"}
+{"text": "Summarize this article in three bullet points", "label": "summarize"}
+{"text": "Give me a short summary of the meeting notes", "label": "summarize"}
+{"text": "Condense this report into one paragraph", "label": "summarize"}
+{"text": "Write a tldr of the long email thread below", "label": "summarize"}
+{"text": "Sum up the main arguments of this essay", "label": "summarize"}
+{"text": "Briefly recap what happened in the last chapter", "label": "summarize"}
+{"text": "Make a short overview of the quarterly results", "label": "summarize"}
+{"text": "Boil this policy document down to the key points", "label": "summarize"}
+{"text": "Can you shorten this text to a few sentences", "label": "summarize"}
+{"text": "Give the gist of the customer feedback survey", "label": "summarize"}
+{"text": "Summarize the pros and cons listed in this review", "label": "summarize"}
+{"text": "Provide an executive summary of the project proposal", "label": "summarize"}
+{"text": "Outline the main takeaways from this lecture transcript", "label": "summarize"}
+{"text": "Recap the discussion from yesterday's standup", "label": "summarize"}
+{"text": "Write a one line summary of this bug report", "label": "summarize"}
+{"text": "Summarize the plot of the film without spoilers", "label": "summarize"}
+{"text": "Condense these research findings for a general audience", "label": "summarize"}
+{"text": "Give me the highlights of the conference keynote", "label": "summarize"}
+{"text": "Summarize the changes described in this pull request", "label": "summarize"}
+{"text": "Shorten this paragraph while keeping the meaning", "label": "summarize"}
+{"text": "What are the key points of this legal notice", "label": "summarize"}
+{"text": "Briefly summarize the interview with the founder", "label": "summarize"}
+{"text": "Make a digest of this week's team updates", "label": "summarize"}
+{"text": "Summarize the user complaints in this support log", "label": "summarize"}
+{"text": "Give a quick synopsis of the history chapter", "label": "summarize"}
+{"text": "Condense the onboarding guide into a checklist summary", "label": "summarize"}
+{"text": "Recap the main decisions from the board minutes", "label": "summarize"}
+{"text": "Summarize this podcast episode in plain words", "label": "summarize"}
+{"text": "Write an abstract for this draft paper", "label": "summarize"}
+{"text": "Give me a brief overview of the survey responses", "label": "summarize"}
+{"text": "Summarize what the author concludes at the end", "label": "summarize"}
+{"text": "Turn this long thread into a short summary", "label": "summarize"}
+{"text": "Highlight the essential points of the contract", "label": "summarize"}
+{"text": "Summarize the training session for people who missed it", "label": "summarize"}
+{"text": "Give a compact summary of the product requirements", "label": "summarize"}
+{"text": "Recap the story so far in a few lines", "label": "summarize"}
+{"text": "Summarize the evidence presented in the report", "label": "summarize"}
+{"text": "Condense the travel blog post into key tips", "label": "summarize"}
+{"text": "Provide a short recap of the sprint retrospective", "label": "summarize"}
+{"text": "Summarize the reading for tomorrow's class", "label": "summarize"}
+{"text": "What is 17 times 23", "label": "calculate"}
+{"text": "Calculate the total of 45 plus 78 plus 12", "label": "calculate"}
+{"text": "Convert 30 degrees celsius to fahrenheit", "label": "calculate"}
+{"text": "How much is fifteen percent of 240", "label": "calculate"}
+{"text": "Work out the monthly payment on a 12000 loan at 5 percent", "label": "calculate"}
+{"text": "Divide 1440 by 36", "label": "calculate"}
+{"text": "What is the square root of 529", "label": "calculate"}
+{"text": "Compute the average of 4 8 15 16 23 and 42", "label": "calculate"}
+{"text": "How many minutes are in three and a half days", "label": "calculate"}
+{"text": "Add up the expenses 23.50 and 17.25 and 9.99", "label": "calculate"}
+{"text": "Calculate the area of a circle with radius 7", "label": "calculate"}
+{"text": "What is 2 to the power of 16", "label": "calculate"}
+{"text": "Convert 5 miles to kilometers", "label": "calculate"}
+{"text": "Figure out the tip on a 86 dollar bill at 18 percent", "label": "calculate"}
+{"text": "Subtract 389 from 1024", "label": "calculate"}
+{"text": "How many seconds are in a week", "label": "calculate"}
+{"text": "Calculate compound interest on 5000 over 3 years at 4 percent", "label": "calculate"}
+{"text": "What is 7 factorial", "label": "calculate"}
+{"text": "Convert 250 grams to ounces", "label": "calculate"}
+{"text": "Find the percentage change from 80 to 92", "label": "calculate"}
+{"text": "Multiply 0.75 by 64", "label": "calculate"}
+{"text": "Calculate the volume of a box 3 by 4 by 5 meters", "label": "calculate"}
+{"text": "What is one third of 999", "label": "calculate"}
+{"text": "Work out the hourly rate for 52000 a year at 40 hours a week", "label": "calculate"}
+{"text": "How much fuel for 420 km at 6.5 liters per 100 km", "label": "calculate"}
+{"text": "Compute 365 divided by 7 rounded to two decimals", "label": "calculate"}
+{"text": "What is the sum of the first 100 integers", "label": "calculate"}
+{"text": "Calculate the hypotenuse of a triangle with sides 9 and 12", "label": "calculate"}
+{"text": "Convert 3 hours 45 minutes into minutes", "label": "calculate"}
+{"text": "How much is 1200 after a 20 percent discount", "label": "calculate"}
+{"text": "Find the median of 3 9 1 7 5", "label": "calculate"}
+{"text": "Calculate the ratio of 18 to 24 in lowest terms", "label": "calculate"}
+{"text": "What is 144 minus 89 plus 17", "label": "calculate"}
+{"text": "Work out the price per item for 12 items costing 54", "label": "calculate"}
+{"text": "Calculate my BMI with weight 70 kg and height 1.75 m", "label": "calculate"}
+{"text": "How many weeks are in 280 days", "label": "calculate"}
+{"text": "Convert 1 gigabyte to megabytes", "label": "calculate"}
+{"text": "What is the cube of 13", "label": "calculate"}
+{"text": "Calculate the remainder of 1000 divided by 7", "label": "calculate"}
+{"text": "Estimate the total cost of 3 tickets at 27.40 each", "label": "calculate"}
+{"text": "Schedule a meeting with the design team on Tuesday at 10", "label": "schedule"}
+{"text": "Book a dentist appointment for next week", "label": "schedule"}
+{"text": "Remind me to call mom tomorrow evening", "label": "schedule"}
+{"text": "Set up a recurring standup every weekday at 9", "label": "schedule"}
+{"text": "Move my 3 pm call to Thursday afternoon", "label": "schedule"}
+{"text": "Add the conference to my calendar for March 4", "label": "schedule"}
+{"text": "Find a free slot for a one hour review this week", "label": "schedule"}
+{"text": "Cancel the dinner reservation on Friday", "label": "schedule"}
+{"text": "Put a reminder to renew my passport in June", "label": "schedule"}
+{"text": "Arrange a call with the supplier next Monday morning", "label": "schedule"}
+{"text": "Block two hours on Wednesday for focused work", "label": "schedule"}
+{"text": "Reschedule the interview to later in the day", "label": "schedule"}
+{"text": "Create an event for the team lunch on the 15th", "label": "schedule"}
+{"text": "Set an alarm for 6 30 tomorrow", "label": "schedule"}
+{"text": "Invite Sam and Priya to the planning session on Thursday", "label": "schedule"}
+{"text": "Plan a weekly check in with the new intern", "label": "schedule"}
+{"text": "Remind me to water the plants every Sunday", "label": "schedule"}
+{"text": "Book a room for the workshop next Friday", "label": "schedule"}
+{"text": "Schedule the car service for the end of the month", "label": "schedule"}
+{"text": "Add a deadline for the grant application on May 1", "label": "schedule"}
+{"text": "Set a reminder ten minutes before the webinar", "label": "schedule"}
+{"text": "Put the school play on the family calendar", "label": "schedule"}
+{"text": "Schedule a follow up call two weeks from today", "label": "schedule"}
+{"text": "Book a table for four at 7 on Saturday", "label": "schedule"}
+{"text": "Move the sprint review to the afternoon", "label": "schedule"}
+{"text": "Remind me to pay rent on the first of each month", "label": "schedule"}
+{"text": "Set up a quarterly planning meeting in January", "label": "schedule"}
+{"text": "Pencil in a coffee chat with Lee next week", "label": "schedule"}
+{"text": "Schedule time to prepare the presentation on Monday", "label": "schedule"}
+{"text": "Create a calendar hold for the product launch", "label": "schedule"}
+{"text": "Remind me to submit the timesheet every Friday at 4", "label": "schedule"}
+{"text": "Plan the offsite for the second week of October", "label": "schedule"}
+{"text": "Book a haircut appointment for Saturday morning", "label": "schedule"}
+{"text": "Set a recurring reminder to back up my laptop", "label": "schedule"}
+{"text": "Schedule a video call with the client at noon", "label": "schedule"}
+{"text": "Add the flight times to my calendar", "label": "schedule"}
+{"text": "Arrange the parent teacher meeting for Tuesday", "label": "schedule"}
+{"text": "Reserve a slot at the gym for 7 am tomorrow", "label": "schedule"}
+{"text": "Schedule the newsletter to go out on Thursday morning", "label": "schedule"}
+{"text": "Remind me about the doctor visit the day before", "label": "schedule"}
+{"text": "Write a Python function that reverses a string", "label": "code"}
+{"text": "Fix the null pointer exception in this Java method", "label": "code"}
+{"text": "Refactor this loop into a list comprehension", "label": "code"}
+{"text": "Why does my React component render twice", "label": "code"}
+{"text": "Write a SQL query that counts orders per customer", "label": "code"}
+{"text": "Add unit tests for the parse function", "label": "code"}
+{"text": "Convert this callback code to async await", "label": "code"}
+{"text": "Explain this regular expression and fix the bug", "label": "code"}
+{"text": "Write a bash script that renames all png files", "label": "code"}
+{"text": "Implement binary search in Rust", "label": "code"}
+{"text": "How do I center a div with CSS grid", "label": "code"}
+{"text": "Debug the segmentation fault in this C program", "label": "code"}
+{"text": "Create a TypeScript interface for the user object", "label": "code"}
+{"text": "Write a Dockerfile for a small Node server", "label": "code"}
+{"text": "Optimize this function that is too slow on large arrays", "label": "code"}
+{"text": "Fix the merge conflict in the config file", "label": "code"}
+{"text": "Write a git command to undo the last commit", "label": "code"}
+{"text": "Implement a linked list class with insert and delete", "label": "code"}
+{"text": "Why does this Go program deadlock", "label": "code"}
+{"text": "Add error handling to the fetch call", "label": "code"}
+{"text": "Write a unit test for the login handler", "label": "code"}
+{"text": "Parse a CSV file and print the second column in Python", "label": "code"}
+{"text": "Rename the variable across the whole module", "label": "code"}
+{"text": "Implement a debounce helper in JavaScript", "label": "code"}
+{"text": "Fix the type error in this generic function", "label": "code"}
+{"text": "Write a regex that matches valid hex colors", "label": "code"}
+{"text": "Create a REST endpoint that returns the item list", "label": "code"}
+{"text": "Compile this project with optimizations enabled", "label": "code"}
+{"text": "Port this Python script to Rust", "label": "code"}
+{"text": "Write a recursive function for the fibonacci sequence", "label": "code"}
+{"text": "Explain why this closure captures the wrong variable", "label": "code"}
+{"text": "Add a command line flag for verbose output", "label": "code"}
+{"text": "Write a function to deduplicate an array of objects", "label": "code"}
+{"text": "Fix the off by one error in this for loop", "label": "code"}
+{"text": "Implement a simple LRU cache", "label": "code"}
+{"text": "Make this HTML form accessible with labels", "label": "code"}
+{"text": "Write a shader that tints the texture blue", "label": "code"}
+{"text": "Set up a GitHub Actions workflow to run tests", "label": "code"}
+{"text": "Write a migration that adds an index to the users table", "label": "code"}
+{"text": "Implement quicksort and explain its complexity", "label": "code"}

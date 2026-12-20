@@ -51,6 +51,8 @@ declare module "forge:ai" {
   export function sse(response: Response): AsyncGenerator<{ event: string; data: string; id?: string }>;
   export function streamText(url: string | URL, init?: RequestInit): AsyncGenerator<string>;
   export function sseResponse(source: AsyncIterable<string>, init?: ResponseInit): Response;
+  /** `max(0, capacity - usage - reserve)` over u32 integers; throws RangeError on any other input. */
+  export function remainingBudget(capacity: number, usage: number, reserve: number): number;
   export function useStream(): {
     text: string;
     streaming: boolean;
@@ -284,11 +286,46 @@ declare module "forge:file" {
   export function selfHtml(state?: unknown): string;
   /** Save a copy of this single-html app with `state` embedded; opening it restores the state. */
   export function saveSelf(state: unknown, options?: { name?: string; picker?: boolean }): Promise<boolean>;
+  /** The envelope `useDocument` embeds: `{"$forge":"doc","v":<version>,"data":…}`. */
+  export type DocumentEnvelope<T = unknown> = { $forge: "doc"; v: number; data: T };
+  /** Wrap `data` in the versioned envelope (`version` defaults to 1). */
+  export function encodeState<T>(data: T, version?: number): DocumentEnvelope<T>;
+  /** Version and data of embedded state; raw (legacy) state is version 0. `undefined` if none. */
+  export function decodeState(raw: unknown): { version: number; data: unknown } | undefined;
+  /**
+   * The data of embedded state for an app at `version`, upgrading older documents with
+   * `migrate(data, fromVersion)`. Throws a readable Error for a newer document or one that
+   * can't be upgraded. Legacy raw state with no `migrate` is returned as is.
+   */
+  export function migrateState<T = unknown>(raw: unknown, options?: { version?: number; migrate?: (data: unknown, fromVersion: number) => T }): T | undefined;
+  export type DocumentOptions<T> = {
+    /** File name for saves (`.html` is added when it has none); also names the draft. */
+    name?: string;
+    picker?: boolean;
+    /** Ctrl/Cmd+S saves (default true). */
+    shortcut?: boolean;
+    /** The document version this app writes (default 1). */
+    version?: number;
+    /** Upgrade data saved at an older version; must return the new data. */
+    migrate?: (data: unknown, fromVersion: number) => T;
+    /** Keep unsaved state in localStorage (`forge:draft:<name>`) so it can be recovered. */
+    draft?: boolean;
+  };
+  export type DocumentControls<T> = {
+    save(): Promise<boolean>;
+    dirty: boolean;
+    /** Why the embedded state could not be loaded (newer file, failed migration); `null` if it was. */
+    error: Error | null;
+    /** Unsaved state left by an earlier session (`draft: true`), until restored or discarded. */
+    draft: T | null;
+    restoreDraft(): void;
+    discardDraft(): void;
+  };
   /** React: state saved in this file (or `initial`), unsaved-change tracking, Ctrl/Cmd+S to save. */
   export function useDocument<T>(
     initial: T,
-    options?: { name?: string; picker?: boolean; shortcut?: boolean },
-  ): [T, (next: T | ((prev: T) => T)) => void, { save(): Promise<boolean>; dirty: boolean }];
+    options?: DocumentOptions<T>,
+  ): [T, (next: T | ((prev: T) => T)) => void, DocumentControls<T>];
 }
 
 declare module "forge:test" {

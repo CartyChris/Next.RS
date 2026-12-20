@@ -636,3 +636,23 @@ body {
 /* The playground is a nested Theme: give it room so glass and dark looks read as a surface. */
 .relay-playground { padding-block: 1.5rem 2.5rem; margin-block: -1.5rem -2.5rem; }
 .relay-service-filter { max-inline-size: 24rem; }
+
+/* Save, draft recovery and deep-linked sections */
+.relay .relay-save { flex-shrink: 0; min-width: 4.25rem; }
+.relay-banner { padding-block-start: 1rem; }
+.relay-section { scroll-margin-block-start: 1rem; }
+.relay-section:focus-visible { outline: 2px solid var(--forge-ui-focus); outline-offset: 3px; }
+
+/* Compare: the default look and the current one, side by side (stacked on phones). */
+.relay-compare {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 1rem;
+}
+.relay-preview {
+  padding: 1rem;
+  border: 1px solid var(--forge-ui-edge);
+  border-radius: var(--forge-ui-radius-panel);
+  background-color: var(--forge-ui-surface);
+}
+.relay-preview .forge-ui-code { overflow-wrap: anywhere; white-space: normal; }

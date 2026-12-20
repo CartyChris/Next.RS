@@ -860,7 +860,7 @@ async fn build_single(
 /// Inspect the single file, write `build-report.json`, then enforce `offline` and `budget`.
 fn single_report(project: &Project, doc: &str, stats: &BundleStats) -> Result<inspect::BuildReport> {
     let build = &project.config.build;
-    let inspection = inspect::inspect_html(doc)?;
+    let inspection = inspect::inspect_html_with(doc, &build.offline_allow)?;
     let gzip_bytes = manifest::gzip_len(doc.as_bytes());
     let top_modules: Vec<(String, usize)> = stats.client.first().map(|c| c.modules.clone()).unwrap_or_default();
     let budget = build.budget.clone().unwrap_or_default();
@@ -893,7 +893,7 @@ fn single_report(project: &Project, doc: &str, stats: &BundleStats) -> Result<in
             .inspection
             .urls
             .iter()
-            .filter(|u| !build.offline_allow.iter().any(|prefix| u.url.starts_with(prefix.as_str())))
+            .filter(|u| u.class == inspect::UrlClass::Runtime)
             .map(|u| format!("  {}  (…{}…)", u.url, u.context))
             .collect();
         if !blocked.is_empty() {

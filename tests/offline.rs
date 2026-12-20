@@ -57,7 +57,9 @@ async fn offline_build_rejects_runtime_urls_and_leaves_no_artifact() {
     let report = report(&root);
     assert_eq!(report["classification"], "connected-client");
     let urls = report["urls"].as_array().unwrap();
-    assert!(urls.iter().any(|u| u["url"] == "https://api.example.com/v1/items" && u["host"] == "api.example.com"));
+    assert!(urls.iter().any(|u| u["url"] == "https://api.example.com/v1/items"
+        && u["host"] == "api.example.com"
+        && u["class"] == "runtime"));
     assert!(!read(&root, "dist/index.html").contains("Content-Security-Policy"), "no CSP when not offline");
 
     std::fs::write(root.join("forge.config.json"), r#"{"build":{"offline":true}}"#).unwrap();
@@ -90,7 +92,29 @@ async fn offline_allow_prefixes_pass_and_csp_hash_matches_the_app_script() {
     assert!(csp.starts_with("default-src 'none'; script-src 'sha256-"), "{csp}");
     assert!(csp.contains(&format!("'sha256-{hash}'")), "{csp} vs {hash}");
     assert!(!csp.contains("'unsafe-eval'") && csp.contains("connect-src data: blob:"), "{csp}");
-    assert_eq!(report(&root)["offline"], true);
+    let report = report(&root);
+    assert_eq!(report["offline"], true);
+    assert_eq!(report["classification"], "self-contained-offline", "allowed URLs are not runtime URLs");
+    assert_eq!(report["urls"][0]["class"], "allowed");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_build_ignores_urls_in_comments_and_error_text() {
+    let page = concat!(
+        "// Based on https://example.org/article\n",
+        "const shader = `\n\t// https://www.shadertoy.com/view/WtyXRy\n`;\n",
+        "function fail(code) { return new Error(`https://react.dev/errors/` + code); }\n",
+        "export function mount(el) { el.textContent = shader + fail(1).message; }",
+    );
+    let root =
+        project("offline-references", &[("app/page.js", page), ("forge.config.json", r#"{"build":{"offline":true}}"#)]);
+    build(&root, Target::SingleHtml).await.unwrap();
+    let report = report(&root);
+    assert_eq!(report["classification"], "self-contained-offline", "{report}");
+    let urls = report["urls"].as_array().unwrap();
+    assert!(urls.iter().all(|u| u["class"] == "reference"), "{urls:?}");
+    assert!(urls.iter().any(|u| u["url"] == "https://react.dev/errors/"), "{urls:?}");
     std::fs::remove_dir_all(root).ok();
 }
 

@@ -276,6 +276,26 @@ for await (const ev of runAgent({
 
 Events are normalized: tool-call arguments arrive fully assembled (streamed partial JSON is joined for you), `usage` reports input/output tokens, `done` reports why the model stopped. Pass `signal: ctx.signal` in server routes so a closed tab cancels generation. Server-side keys come from `ctx.env` (listed in `server.env`), and the provider's host must be in `server.allowFetch`.
 
+### remainingBudget
+
+`remainingBudget(capacity, usage, reserve)` returns the tokens left in a context window: `max(0, capacity - usage - reserve)` over unsigned 32-bit integers, computed as two saturating subtractions (never a sum of inputs). Any argument that is not an integer in [0, 2^32-1] throws a `RangeError` naming it. Rust has the same rule as `nextrs::budget::remaining_budget`; both are checked against the shared vectors in `tests/fixtures/budget-vectors.json` (regenerate with `cargo test --lib budget::tests::generate_fixture -- --ignored`). The Rattle proof (when run) covers the Rattle source only; these parity tests do not transfer the theorem to Rust/TS.
+
+### Offline model in a worker: the document router example
+
+[examples/ai-harness](../examples/ai-harness) is the fully offline counterpart to `forge:ai`: a small ONNX text classifier routes each paragraph of a local `.txt`/`.md` file to `search`, `summarize`, `calculate`, `schedule` or `code`, inside one HTML file with no network access.
+
+- **Model**: `tools/train.py` trains a bag-of-words logistic regression on original data (`tools/data.jsonl`, MIT) with numpy and exports an opset-17 ONNX graph (`MatMul → Add → Softmax`) plus `vocab.json`, `labels.json`, `preprocess.json`, parity vectors and a sha256 manifest into `model/`.
+- **Runtime**: `onnxruntime-web/wasm` in a worker (`new Worker(new URL("./router.worker.ts", import.meta.url), { type: "module" })`), CPU wasm, `numThreads = 1`, `proxy = false`. The wasm binary and model come from `new URL("../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm", import.meta.url)` and `new URL("../model/model.onnx", import.meta.url)`, which single-html builds inline as data URLs, and are passed as `env.wasm.wasmBinary` and session bytes, so ORT never fetches anything.
+- **Parity**: `npm test` runs the same ORT bundle and files in Node against Python `onnxruntime` (within 1e-5), and, after `npm run build`, runs the worker extracted from `dist/index.html`.
+- **Connected mode** (hosted chat through `forge:ai`) is behind a switch that is off by default and is only bundled when `import.meta.env.TARGET !== "single-html"`, so the offline file contains no provider code.
+
+```bash
+cd examples/ai-harness && npm install
+python3 -m venv ~/venvs/ai && ~/venvs/ai/bin/pip install numpy==2.5.5 onnx==1.24.0 onnxruntime==1.32.0
+~/venvs/ai/bin/python tools/train.py      # optional: model/ is committed
+npm test && npm run typecheck && npm run build   # dist/index.html, ~6.7 MB (wasm is 14.8 MB of it, uncompressed)
+```
+
 ## Automation: n8n and webhooks
 
 `forge:n8n` connects an app to [n8n](https://n8n.io) in both directions. It is plain HTTP, so it also fits Zapier, Make and any other webhook tool.
@@ -437,8 +457,13 @@ forge build --target single-html --offline   # or "build": { "offline": true }
 forge inspect dist/index.html                # the same analysis for any file; --json for machines
 ```
 
-- `forge inspect` unpacks a compressed script, then lists every `http(s)://` and `ws(s)://` URL in the code, styles and markup (XML namespaces on `www.w3.org` excepted, `data:` payloads skipped). No URLs: `self-contained-offline`; otherwise `connected-client`.
-- An offline build fails when any such URL does not start with a prefix in `build.offlineAllow` (e.g. `["https://api.example.com/"]`). The error lists each URL with the code around it; `dist/index.html` is removed so no half-valid file is left. Bundle the resource locally, remove it, or allow it.
+- `forge inspect` unpacks a compressed script, then lists every `http(s)://` and `ws(s)://` URL in the code, styles and markup (XML namespaces on `www.w3.org` excepted, `data:` payloads skipped), each with a `class`:
+  - `reference`: inert text, never fetched. URLs inside JavaScript/CSS comments (`//`, `/* */`) and HTML comments, inside comments of code held in a string (a shader's `// https://…` line), and the built-in error-message prefixes `https://react.dev/errors/`, `https://reactjs.org/docs/error-decoder.html` and `https://web.dev/cross-origin-isolation-guide/` (React and onnxruntime-web only paste these into error and warning text).
+  - `allowed`: starts with a prefix in `build.offlineAllow` (e.g. `["https://api.example.com/"]`).
+  - `runtime`: everything else.
+  No `runtime` URLs: `self-contained-offline`; otherwise `connected-client`. The table shows runtime URLs with the code around them and counts the others; `--json` keeps every URL with its class. React, three.js and onnxruntime-web apps need no `offlineAllow` entries.
+- An offline build fails when any URL is `runtime`. The error lists each URL with the code around it; `dist/index.html` is removed so no half-valid file is left. Bundle the resource locally, remove it, or allow it.
+- The classes are a static check. In the browser the offline CSP below enforces the rule regardless: `connect-src data: blob:` blocks any fetch, XHR or socket to a URL the inspector took for a reference, and `offlineAllow` does not loosen the CSP.
 - Offline files carry a Content-Security-Policy `<meta>` right after `<meta charset>`: `default-src 'none'`, the app script pinned by its `sha256` hash, `blob:` for the unpacked module and workers, `'wasm-unsafe-eval'`, inline styles, and `data:`/`blob:` for images, media, fonts and `connect-src`. `security.allowEval` adds `'unsafe-eval'`. Without `offline` the output is unchanged.
 - `--offline` and `build.offline` need `--target single-html`.
 - `"build": { "budget": { "maxBytes": 500000, "maxGzipBytes": 200000 } }` fails a single-html build that grows past either limit, naming the actual size and the three largest modules.
@@ -467,6 +492,17 @@ export default function Notes() {
 - `saveSelf(state)` writes `<the original file> + <script id="__FORGE_STATE__">` and downloads it under the current file name; saving an unchanged copy again is byte-identical. `{ picker: true }` uses the File System Access API where available: pick the same file once to save in place, and later saves write there directly.
 - The copy client-renders on open (the markup prerendered at build time no longer matches the saved state), so there is no hydration mismatch.
 - `embeddedState()` reads the saved state outside React; `selfHtml(state)` returns the document without saving it.
+- Versioned documents: `useDocument` embeds `{"$forge":"doc","v":<version>,"data":…}`. Pass `{ version: 2, migrate: (data, from) => upgraded }` when the shape changes; a file saved at an older version goes through `migrate`, which must return the new data. A file from a newer app, or one that can't be upgraded, starts from `initial` and the reason is in `error` (show it). State saved before versioning (or by `saveSelf` directly) counts as version 0 and loads as is when there is no `migrate`. `encodeState`, `decodeState` and `migrateState` are the same steps as pure functions.
+- Drafts: `{ name: "notes", draft: true }` keeps unsaved state in localStorage under `forge:draft:notes`. If the tab closes before a save, the next load returns it as `draft`; call `restoreDraft()` or `discardDraft()`. A successful save clears it. `name` is also the saved file's name (`.html` is added when it has no extension).
+
+```tsx
+const [doc, setDoc, { save, error, draft, restoreDraft, discardDraft }] =
+  useDocument({ notes: [] as string[], tags: [] as string[] }, {
+    name: "notes", version: 2, draft: true,
+    // Version 1 files had no tags.
+    migrate: (data) => ({ ...(data as { notes: string[] }), tags: [] }),
+  });
+```
 - `openFile` / `openFiles` (no `<input>` plumbing, `[]`/`null` on cancel), `saveFile(blob | string | bytes | json, name)`, `onDrop` / `useDrop` for drag-and-drop anywhere or on one element.
 - See `examples/pixel` (`forge new my-art --template pixel`): a pixel-art editor in one 90 kB file with image import by drop, PNG/JSON export and save-self.
 
@@ -515,7 +551,7 @@ Not handled yet: workers created from separate files, `text/babel` with `data-ty
 | `forge:data` | `useData`, `getData`, `preloadData` |
 | `forge:cache` | `cache(key, fn, { ttl, tags })` memoize; `get(key)`, `set(key, value, { ttl, tags })`, `keys(prefix)` key-value store; `invalidate(keyOrTag)`. Server: shared by all workers; `invalidate("/path")`, `"/path/*"` or `"*"` also evicts cached pages |
 | `forge:store` | `store.get/set/remove`, `usePersistentState(key, initial)`: localStorage-backed, survives reloads, syncs tabs |
-| `forge:ai` | `chat()`, `runAgent()` ([above](#ai-chat-tools-and-agents)); `streamText(url, init)`, `sse(response)`, `sseResponse(asyncIterable)`, `useStream()` |
+| `forge:ai` | `chat()`, `runAgent()` ([above](#ai-chat-tools-and-agents)); `streamText(url, init)`, `sse(response)`, `sseResponse(asyncIterable)`, `useStream()`, `remainingBudget(capacity, usage, reserve)` |
 | `forge:realtime` | browser: `connect(path, handlers)`, `useSocket(path, onMessage)`; server: `publish(topic, msg)`, `subscribers(topic)` |
 | `forge:file` | `openFile`, `openFiles`, `saveFile`, `onDrop`, `useDrop`; self-saving single files: `useDocument`, `saveSelf`, `embeddedState`, `selfHtml`, `fileName` ([above](#self-saving-single-files)) |
 | `forge:game` | Fixed-step `loop`, multipointer `input`, DPR-aware `fit`, `joystick`, `actionButton`, `gamepad`, `adaptiveQuality`, async `createRenderer` fallback ([models guide](MODELS.md)) |
@@ -534,6 +570,7 @@ Types are written to `.forge/types/` (`forge.d.ts`, `forge-ui.d.ts` and configur
 - `import src from "./shader.frag"`: `.glsl .vert .frag .wgsl .txt .md .csv .prompt` become strings.
 - `.json` imports are parsed objects.
 - Files in `public/` are served at the site root (`public/robots.txt` → `/robots.txt`).
+- Range requests: static files (`public/` and `/_forge/static/`) answer a single `Range: bytes=a-b`, `a-` or `-n` with `206` and `Content-Range` (always the identity bytes, never a compressed variant), unsatisfiable ranges with `416`, and multi-range or malformed headers with the full `200`. `If-Range` (strong ETag or exact `Last-Modified`) is honoured, and `If-None-Match` / `If-Modified-Since` → `304` takes precedence over `Range`. Large files are seeked, not read whole, so `<video>`/`<audio>` seeking works.
 
 ## Configuration
 

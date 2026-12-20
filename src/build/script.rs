@@ -103,7 +103,19 @@ fn is_test(name: &str) -> bool {
     matches!(ext, "ts" | "tsx" | "js" | "jsx" | "mts" | "mjs") && (stem.ends_with(".test") || stem.ends_with(".spec"))
 }
 
-/// Test files under `root` (`*.test.*`, `*.spec.*`), sorted; `filter` keeps paths containing it.
+/// Whether `src` imports a `node:` builtin (`node:test`, `node:fs`, …): a Node test, not a forge:test one.
+fn imports_node_builtin(src: &str) -> bool {
+    ["\"node:", "'node:"].iter().any(|quote| {
+        src.match_indices(quote).any(|(at, _)| {
+            let before = src[..at].trim_end();
+            let before = before.strip_suffix('(').map_or(before, str::trim_end);
+            ["from", "import", "require"].iter().any(|word| before.ends_with(word))
+        })
+    })
+}
+
+/// Test files under `root` (`*.test.*`, `*.spec.*`), sorted, minus files that import `node:`
+/// builtins (Node's own test runner runs those); `filter` keeps paths containing it.
 pub fn find_tests(root: &Path, filter: Option<&str>) -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -121,6 +133,14 @@ pub fn find_tests(root: &Path, filter: Option<&str>) -> Vec<PathBuf> {
     }
     let mut out = Vec::new();
     walk(root, &mut out);
+    let before = out.len();
+    out.retain(|p| !std::fs::read_to_string(p).is_ok_and(|src| imports_node_builtin(&src)));
+    if out.len() < before {
+        eprintln!(
+            "note: skipped {} Node test file(s) that import node: modules; run them with node --test",
+            before - out.len()
+        );
+    }
     out.sort();
     out.retain(|p| filter.is_none_or(|f| p.strip_prefix(root).unwrap_or(p).to_string_lossy().contains(f)));
     out
@@ -168,5 +188,27 @@ mod tests {
         for no in ["test.ts", "a.tests.ts", "a.test.css", "contest.ts", "a.test"] {
             assert!(!is_test(no), "{no}");
         }
+    }
+
+    #[test]
+    fn node_test_files_are_skipped() {
+        for yes in [
+            "import test from 'node:test';",
+            "import { test } from \"node:test\";\nimport assert from 'node:assert/strict';",
+            "import\n  'node:fs';",
+            "const { test } = require( \"node:test\" );",
+            "const fs = await import('node:fs');",
+        ] {
+            assert!(imports_node_builtin(yes), "{yes}");
+        }
+        for no in ["import { test } from \"forge:test\";", "const s = 'node:test';", "log(\"node: ok\")"] {
+            assert!(!imports_node_builtin(no), "{no}");
+        }
+        let dir = std::env::temp_dir().join(format!("forge-find-tests-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("test")).unwrap();
+        std::fs::write(dir.join("a.test.ts"), "import { test } from \"forge:test\";").unwrap();
+        std::fs::write(dir.join("test/b.test.mjs"), "import test from 'node:test';").unwrap();
+        assert_eq!(find_tests(&dir, None), [dir.join("a.test.ts")]);
+        std::fs::remove_dir_all(dir).ok();
     }
 }

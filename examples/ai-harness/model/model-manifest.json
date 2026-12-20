@@ -1,0 +1,26 @@
+{
+  "name": "document-router",
+  "version": 1,
+  "opset": 17,
+  "labels": [
+    "search",
+    "summarize",
+    "calculate",
+    "schedule",
+    "code"
+  ],
+  "vocab_size": 512,
+  "train_examples": 160,
+  "held_out_examples": 40,
+  "held_out_accuracy": 0.875,
+  "seed": 20261220,
+  "license": "MIT",
+  "artifacts": {
+    "model.onnx": "c562357fabcfd5418ca32b92a1140f821b29b277062417cd56e6d2919f94ff52",
+    "vocab.json": "b35753a58b02d548445c4a106f5813877d4e78998b474209bd4e40a3dbf7c9f3",
+    "labels.json": "70f354e5aaac477ea07b6f3f29735bef11593e646507b4a6ac074b5ad254b363",
+    "preprocess.json": "108950d112104275c88539614a95e17e4c7b9c3967239c0bde27832127791da3",
+    "vectors.json": "800663f490c7fb5762738e5eac5b5985f55389410b7bf480e117e209dfa0f157",
+    "MODEL_LICENSE": "603a1d5c28dbfba7f74feed7a1ca793b17d4cb8a33ad418afc710cf79d058329"
+  }
+}

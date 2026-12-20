@@ -1,0 +1,13 @@
+{
+  "name": "forge-course",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "forge dev",
+    "build": "forge build --target single-html",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "three": "0.180.0"
+  }
+}

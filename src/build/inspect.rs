@@ -25,8 +25,9 @@ pub struct Inspection {
     /// `__forgeWorkerUrl(` call sites: workers bundled into the file.
     pub workers: usize,
     pub wasm: Wasm,
-    /// Absolute URLs in code, styles and markup (outside `data:` payloads).
+    /// Absolute URLs in code, styles and markup (outside `data:` payloads), each with its class.
     pub urls: Vec<UrlRef>,
+    /// `self-contained-offline` when no URL is `runtime`.
     pub classification: &'static str,
 }
 
@@ -72,9 +73,33 @@ pub struct UrlRef {
     pub url: String,
     pub host: String,
     pub count: usize,
-    /// Text around the first occurrence, on one line.
+    /// Text around the first occurrence (of the first runtime use, if any), on one line.
     pub context: String,
+    pub class: UrlClass,
 }
+
+/// What a URL found in the file means for offline use. Ordered: a URL takes the highest class
+/// of any of its occurrences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UrlClass {
+    /// Inert text: inside a code or style comment, or a built-in error-message prefix.
+    Reference,
+    /// Matches a `build.offlineAllow` prefix.
+    Allowed,
+    /// Anything else: the app may fetch or link it at runtime.
+    Runtime,
+}
+
+/// Prefixes that bundled libraries only concatenate into error or warning text, never fetch.
+const INERT_PREFIXES: &[&str] = &[
+    // React 19 `formatProdErrorMessage`: "Minified React error #N; visit https://react.dev/errors/N …".
+    "https://react.dev/errors/",
+    // The same message in React 17/18 builds.
+    "https://reactjs.org/docs/error-decoder.html",
+    // onnxruntime-web `console.warn` when `numThreads > 1` without cross-origin isolation.
+    "https://web.dev/cross-origin-isolation-guide/",
+];
 
 /// `.forge/build-report.json` for a single-html build.
 #[derive(Debug, Clone, Serialize)]
@@ -148,6 +173,11 @@ pub fn packages(root: &Path, modules: &[(String, usize)]) -> Vec<Package> {
 }
 
 pub fn inspect_html(html: &str) -> Result<Inspection> {
+    inspect_html_with(html, &[])
+}
+
+/// [`inspect_html`], classing URLs that start with an `allow` prefix as `allowed`.
+pub fn inspect_html_with(html: &str, allow: &[String]) -> Result<Inspection> {
     let mut sections = Sections::default();
     let mut css = Vec::new();
     let mut js = Vec::new();
@@ -196,12 +226,17 @@ pub fn inspect_html(html: &str) -> Result<Inspection> {
     rest.push_str(&html[last..]);
     sections.js_bytes = js.iter().map(String::len).sum();
 
-    let texts: Vec<&str> = js.iter().map(String::as_str).chain(css).chain([rest.as_str()]).collect();
+    let texts: Vec<(&str, Lang)> = js
+        .iter()
+        .map(|code| (code.as_str(), Lang::Js))
+        .chain(css.into_iter().map(|c| (c, Lang::Css)))
+        .chain([(rest.as_str(), Lang::Markup)])
+        .collect();
     let mut kinds: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     let mut seen: BTreeMap<[u8; 32], (String, usize, usize)> = BTreeMap::new();
     let mut wasm = Wasm::default();
     let mut urls: Vec<UrlRef> = Vec::new();
-    for text in &texts {
+    for &(text, lang) in &texts {
         let payloads = data_urls(text);
         let mut blanked = String::with_capacity(text.len());
         let mut last = 0;
@@ -219,15 +254,33 @@ pub fn inspect_html(html: &str) -> Result<Inspection> {
             last = p.end;
         }
         blanked.push_str(&text[last..]);
+        let comments = comment_ranges(&blanked, lang);
         for (start, end) in url_spans(&blanked) {
             let url = &blanked[start..end];
             let host = host_of(url);
             if host.eq_ignore_ascii_case("www.w3.org") {
                 continue;
             }
+            let class = if comments.iter().any(|&(a, b)| a <= start && start < b)
+                || INERT_PREFIXES.iter().any(|p| url.starts_with(p))
+            {
+                UrlClass::Reference
+            } else if allow.iter().any(|p| url.starts_with(p.as_str())) {
+                UrlClass::Allowed
+            } else {
+                UrlClass::Runtime
+            };
             match urls.iter_mut().find(|u| u.url == url) {
-                Some(u) => u.count += 1,
-                None => urls.push(UrlRef { url: url.into(), host, count: 1, context: context(&blanked, start, end) }),
+                Some(u) => {
+                    u.count += 1;
+                    if class > u.class {
+                        u.class = class;
+                        u.context = context(&blanked, start, end);
+                    }
+                }
+                None => {
+                    urls.push(UrlRef { url: url.into(), host, count: 1, context: context(&blanked, start, end), class })
+                }
             }
         }
     }
@@ -246,7 +299,7 @@ pub fn inspect_html(html: &str) -> Result<Inspection> {
         duplicates,
         workers,
         wasm,
-        classification: if urls.is_empty() { OFFLINE } else { CONNECTED },
+        classification: if urls.iter().any(|u| u.class == UrlClass::Runtime) { CONNECTED } else { OFFLINE },
         urls,
     })
 }
@@ -344,6 +397,243 @@ fn url_spans(text: &str) -> Vec<(usize, usize)> {
     out
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lang {
+    Js,
+    Css,
+    Markup,
+}
+
+/// Byte ranges of comments: `/* */` and `//` in JavaScript, `/* */` in CSS, `<!-- -->` in markup.
+/// The JavaScript scanner skips strings, templates (with `${}` nesting) and regex literals, and
+/// also counts comments of code embedded in a string (a shader or stylesheet): `//` or `/*`
+/// at the start of the literal or after whitespace.
+fn comment_ranges(text: &str, lang: Lang) -> Vec<(usize, usize)> {
+    let b = text.as_bytes();
+    let find = |from: usize, pat: &str| text[from..].find(pat).map_or(b.len(), |i| from + i + pat.len());
+    let mut out = Vec::new();
+    let mut i = 0;
+    match lang {
+        Lang::Markup => {
+            while let Some(off) = text[i..].find("<!--") {
+                let start = i + off;
+                i = find(start + 4, "-->");
+                out.push((start, i));
+            }
+        }
+        Lang::Css => {
+            while i < b.len() {
+                match b[i] {
+                    q @ (b'"' | b'\'') => i = skip_quoted(b, i, q),
+                    b'/' if b.get(i + 1) == Some(&b'*') => {
+                        let end = find(i + 2, "*/");
+                        out.push((i, end));
+                        i = end;
+                    }
+                    _ => i += 1,
+                }
+            }
+        }
+        Lang::Js => {
+            // Brace depth at each open `${`; `depth` counts braces in code.
+            let mut templates: Vec<usize> = Vec::new();
+            let mut depth = 0usize;
+            // The last significant code byte and, if it ends a word, that word.
+            let mut prev = 0u8;
+            let mut word = (0, 0);
+            while i < b.len() {
+                let c = b[i];
+                let next = b.get(i + 1).copied();
+                if c == b'`' || (c == b'}' && templates.last() == Some(&depth)) {
+                    if c == b'}' {
+                        templates.pop();
+                    }
+                    let (end, interp) = skip_template(b, i + 1, &mut out);
+                    if interp {
+                        templates.push(depth);
+                    }
+                    i = end;
+                    prev = b'`';
+                    continue;
+                }
+                match c {
+                    b'"' | b'\'' => {
+                        let end = skip_quoted(b, i, c);
+                        embedded_comments(b, i + 1, end.saturating_sub(1).max(i + 1), &mut out);
+                        i = end;
+                        prev = c;
+                        continue;
+                    }
+                    b'/' if next == Some(b'/') => {
+                        let end = text[i..].find('\n').map_or(b.len(), |n| i + n);
+                        out.push((i, end));
+                        i = end;
+                        continue;
+                    }
+                    b'/' if next == Some(b'*') => {
+                        let end = find(i + 2, "*/");
+                        out.push((i, end));
+                        i = end;
+                        continue;
+                    }
+                    b'/' => {
+                        const KEYWORDS: &[&str] = &[
+                            "return",
+                            "typeof",
+                            "case",
+                            "do",
+                            "else",
+                            "in",
+                            "of",
+                            "new",
+                            "delete",
+                            "void",
+                            "throw",
+                            "instanceof",
+                            "yield",
+                            "await",
+                        ];
+                        let after_word = word.1 == i_before(b, i) && word.1 > word.0;
+                        let keyword = after_word && KEYWORDS.contains(&&text[word.0..word.1]);
+                        let division =
+                            !keyword && (prev.is_ascii_alphanumeric() || b"_$)]".contains(&prev) || prev >= 0x80);
+                        if division {
+                            i += 1;
+                            prev = b'/';
+                        } else {
+                            i = skip_regex(b, i + 1);
+                            prev = b'/';
+                        }
+                        continue;
+                    }
+                    b'{' => depth += 1,
+                    b'}' => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                if c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80 {
+                    let start = i;
+                    while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'$' || b[i] >= 0x80)
+                    {
+                        i += 1;
+                    }
+                    word = (start, i);
+                    prev = b[i - 1];
+                    continue;
+                }
+                if !c.is_ascii_whitespace() {
+                    prev = c;
+                }
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// The end of the code before `i`, skipping whitespace back (the end of a word right before `/`).
+fn i_before(b: &[u8], mut i: usize) -> usize {
+    while i > 0 && b[i - 1].is_ascii_whitespace() {
+        i -= 1;
+    }
+    i
+}
+
+/// Past a `'…'`/`"…"` literal opening at `open` (ends at its quote or a raw newline).
+fn skip_quoted(b: &[u8], open: usize, quote: u8) -> usize {
+    let mut i = open + 1;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            b'\n' => return i,
+            c if c == quote => return i + 1,
+            _ => i += 1,
+        }
+    }
+    b.len()
+}
+
+/// Past template text starting at `i`; `true` when it stopped at `${` rather than a closing backtick.
+fn skip_template(b: &[u8], start: usize, out: &mut Vec<(usize, usize)>) -> (usize, bool) {
+    let mut i = start;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            b'`' => {
+                embedded_comments(b, start, i, out);
+                return (i + 1, false);
+            }
+            b'$' if b.get(i + 1) == Some(&b'{') => {
+                embedded_comments(b, start, i, out);
+                return (i + 2, true);
+            }
+            _ => i += 1,
+        }
+    }
+    embedded_comments(b, start, b.len(), out);
+    (b.len(), false)
+}
+
+/// Past a regex literal whose body starts at `i` (to its closing `/` outside a class, or a newline).
+fn skip_regex(b: &[u8], mut i: usize) -> usize {
+    let mut class = false;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            b'\n' => return i,
+            b'[' => {
+                class = true;
+                i += 1;
+            }
+            b']' => {
+                class = false;
+                i += 1;
+            }
+            b'/' if !class => return i + 1,
+            _ => i += 1,
+        }
+    }
+    b.len()
+}
+
+/// Comments of code held in a string literal's text `start..end`: `//` to the next newline
+/// (raw or `\n`) and `/* */`, when the opener begins the text or follows whitespace.
+fn embedded_comments(b: &[u8], start: usize, end: usize, out: &mut Vec<(usize, usize)>) {
+    let end = end.min(b.len());
+    let mut i = start;
+    // Whether the text so far ends in whitespace (an escaped `\n` or `\t` counts).
+    let mut space = true;
+    while i < end {
+        match (b[i], b.get(i + 1).copied()) {
+            (b'\\', Some(c)) => {
+                space = matches!(c, b'n' | b't' | b'r');
+                i += 2;
+            }
+            (b'/', Some(b'/')) if space => {
+                let mut j = i + 2;
+                while j < end && b[j] != b'\n' && !(b[j] == b'\\' && b.get(j + 1) == Some(&b'n')) {
+                    j += 1;
+                }
+                out.push((i, j));
+                i = j;
+            }
+            (b'/', Some(b'*')) if space => {
+                let mut j = i + 2;
+                while j < end && !(b[j] == b'*' && b.get(j + 1) == Some(&b'/')) {
+                    j += 1;
+                }
+                let j = (j + 2).min(end);
+                out.push((i, j));
+                i = j;
+                space = false;
+            }
+            (c, _) => {
+                space = c.is_ascii_whitespace();
+                i += 1;
+            }
+        }
+    }
+}
+
 fn host_of(url: &str) -> String {
     let after = &url[url.find("://").map_or(0, |i| i + 3)..];
     let host_char = |c: char| c.is_ascii_alphanumeric() || ".-:[]".contains(c);
@@ -368,6 +658,11 @@ fn context(text: &str, start: usize, end: usize) -> String {
 }
 
 impl Inspection {
+    /// URLs the file may reach at runtime (not allowed, not inert references).
+    pub fn runtime_urls(&self) -> usize {
+        self.urls.iter().filter(|u| u.class == UrlClass::Runtime).count()
+    }
+
     /// A compact table for people.
     pub fn human(&self) -> String {
         use std::fmt::Write as _;
@@ -394,10 +689,17 @@ impl Inspection {
         }
         let _ = writeln!(out, "Workers      {}", self.workers);
         let _ = writeln!(out, "WASM         {} ({})", self.wasm.count, kb(self.wasm.bytes));
-        let _ = writeln!(out, "Runtime URLs {}", self.urls.len());
-        for u in &self.urls {
+        let _ = writeln!(out, "Runtime URLs {}", self.runtime_urls());
+        for u in self.urls.iter().filter(|u| u.class == UrlClass::Runtime) {
             let _ = writeln!(out, "  {} ×{}  …{}…", u.url, u.count, u.context);
         }
+        let count = |class| self.urls.iter().filter(|u| u.class == class).count();
+        let _ = writeln!(
+            out,
+            "Other URLs   {} allowed, {} reference (comments, error text)",
+            count(UrlClass::Allowed),
+            count(UrlClass::Reference)
+        );
         let _ = write!(out, "Classification: {}", self.classification);
         out
     }
@@ -445,5 +747,76 @@ mod tests {
         assert!(i.sections.packed);
         assert_eq!(i.sections.js_bytes, js.len());
         assert_eq!(i.classification, OFFLINE);
+    }
+
+    fn classes(i: &Inspection) -> Vec<(&str, UrlClass)> {
+        i.urls.iter().map(|u| (u.url.as_str(), u.class)).collect()
+    }
+
+    #[test]
+    fn urls_in_comments_and_error_strings_are_references() {
+        let js = concat!(
+            "/* see https://a.example/block */ const s = \"a//b https://not.comment/x\", g = \"// https://g.example/glsl-line\";\n",
+            "// https://b.example/line\n",
+            "const r = /\"[/]/g, q = 4 / 2 / 1; fetch('https://api.example.com/'+q); // https://c.example/after\n",
+            "function n(e){return `https://react.dev/errors/`+e} const t = `${`https://d.example/nested`}`;\n",
+            "const glsl = `\n\t// https://www.shadertoy.com/view/WtyXRy\n x = 1; /* https://e.example/glsl */`;\n",
+            "const re = x ? /'/ : 0; if (a) return /\"/.test(b); const u = 'https://f.example/after-regex';",
+        );
+        let html = format!(
+            "<html><head><style>/* https://css.example/c */ a{{b:url(\"https://font.example/a\")}}</style></head><body><!-- https://html.example/c --><script type=\"module\">{js}</script></body></html>"
+        );
+        let i = inspect_html(&html).unwrap();
+        let mut got = classes(&i);
+        got.sort();
+        let mut want = vec![
+            ("https://a.example/block", UrlClass::Reference),
+            ("https://not.comment/x", UrlClass::Runtime),
+            ("https://g.example/glsl-line", UrlClass::Reference),
+            ("https://b.example/line", UrlClass::Reference),
+            ("https://api.example.com/", UrlClass::Runtime),
+            ("https://c.example/after", UrlClass::Reference),
+            ("https://react.dev/errors/", UrlClass::Reference),
+            ("https://d.example/nested", UrlClass::Runtime),
+            ("https://www.shadertoy.com/view/WtyXRy", UrlClass::Reference),
+            ("https://e.example/glsl", UrlClass::Reference),
+            ("https://f.example/after-regex", UrlClass::Runtime),
+            ("https://css.example/c", UrlClass::Reference),
+            ("https://font.example/a", UrlClass::Runtime),
+            ("https://html.example/c", UrlClass::Reference),
+        ];
+        want.sort();
+        assert_eq!(got, want);
+        assert_eq!(i.classification, CONNECTED);
+    }
+
+    #[test]
+    fn only_runtime_urls_make_a_file_connected() {
+        let html = "<script>// https://x.example/doc\nconst m = 'See https://web.dev/cross-origin-isolation-guide/ for more';fetch('https://api.example.com/v1')</script>";
+        let i = inspect_html_with(html, &["https://api.example.com/".into()]).unwrap();
+        let mut got = classes(&i);
+        got.sort();
+        assert_eq!(
+            got,
+            [
+                ("https://api.example.com/v1", UrlClass::Allowed),
+                ("https://web.dev/cross-origin-isolation-guide/", UrlClass::Reference),
+                ("https://x.example/doc", UrlClass::Reference)
+            ]
+        );
+        assert_eq!(i.classification, OFFLINE);
+        assert_eq!(i.runtime_urls(), 0);
+        let human = i.human();
+        assert!(human.contains("Runtime URLs 0") && human.contains("1 allowed, 2 reference"), "{human}");
+        assert_eq!(inspect_html(html).unwrap().classification, CONNECTED);
+    }
+
+    #[test]
+    fn a_url_used_anywhere_at_runtime_is_runtime() {
+        let html = "<script>// https://api.example.com/v1\nfetch('https://api.example.com/v1')</script>";
+        let i = inspect_html(html).unwrap();
+        assert_eq!(classes(&i), [("https://api.example.com/v1", UrlClass::Runtime)]);
+        assert_eq!(i.urls[0].count, 2);
+        assert!(i.urls[0].context.contains("fetch("), "{}", i.urls[0].context);
     }
 }

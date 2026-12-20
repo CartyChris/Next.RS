@@ -1,21 +1,22 @@
 // Every Forge UI component in one place, inside a nested Theme whose accent, radius and
 // density you can change live. The browser tests drive this page under all three targets.
 import {
-  Accordion, Alert, Avatar, Badge, Bar, Breadcrumbs, Button, ButtonGroup, Card, CardContent, CardHeader,
-  CardTitle, Code, Container, Drawer, EmptyState, Grid, Heading, Hud, HudSlot, Icon, IconButton, Image, Kbd,
+  Accordion, ActionFan, Alert, Avatar, Badge, Bar, Breadcrumbs, Button, ButtonGroup, Card, CardContent, CardHeader,
+  CardTitle, Code, Container, Dialog, Drawer, EmptyState, Grid, Heading, Hud, HudSlot, Icon, IconButton, Image, Kbd,
   Menu, PageHeader, Pagination, Popover, Progress, RadioGroup, Row, SearchInput, SegmentedControl, Select, Skeleton, Slider,
-  Spinner, Stack, Stat, Switch, Table, Text, TextInput, Theme, Toaster, Tooltip, getTheme, themes, toast,
-  useDisclosure, type AccentPreset, type Column, type Density, type Radius,
+  Spinner, Stack, Stat, Switch, Table, Text, TextInput, Textarea, Theme, Toaster, Tooltip, getTheme, themes, toast,
+  useDisclosure, type Column, type Density, type Radius,
 } from "forge:ui";
-import { useState } from "react";
+import { useSearchParams } from "forge:navigation";
+import { useEffect, useState } from "react";
 import anvil from "../_assets/anvil.svg";
+import { useRelay } from "../_lib/relay-context";
+import { DEFAULT_PLAYGROUND, accents, sectionFor, sections, themeJsx, type Playground } from "../_lib/relay-state";
 
 export const meta = {
   title: "Component gallery · Relay",
   description: "Every Forge UI component, with a live theme playground.",
 };
-
-const accents: AccentPreset[] = ["ember", "violet", "cobalt", "verdigris", "gold", "rose", "steel"];
 
 interface Service {
   name: string;
@@ -41,22 +42,67 @@ const columns: Column<Service>[] = [
   },
 ];
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+function Section({ id, children }: { id: string; children: React.ReactNode }) {
+  const title = sections.find((section) => section.id === id)?.title ?? id;
+  // Deep links (`?c=<id>`) and the command palette scroll to and focus a section.
   return (
-    <Card>
-      <CardHeader><CardTitle>{title}</CardTitle></CardHeader>
+    <Card id={`section-${id}`} tabIndex={-1} aria-labelledby={`section-${id}-title`} className="relay-section">
+      <CardHeader><CardTitle id={`section-${id}-title`}>{title}</CardTitle></CardHeader>
       <CardContent><Stack>{children}</Stack></CardContent>
     </Card>
   );
 }
 
+/** Copies `text`; reports success only once the clipboard took it, otherwise offers the text to copy by hand. */
+async function copyText(text: string, done: string, fallback: (text: string) => void) {
+  try {
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) throw new Error("no clipboard");
+    await navigator.clipboard.writeText(text);
+    toast({ title: done, tone: "success" });
+  } catch {
+    fallback(text);
+  }
+}
+
+function ThemePreview({ playground, title }: { playground: Playground; title: string }) {
+  const base = getTheme(playground.look)?.settings ?? {};
+  return (
+    <Theme preset={playground.look} theme={base.theme ?? "inherit"} accent={playground.custom.trim() || playground.accent || undefined}
+      radius={playground.radius || undefined} density={playground.density || undefined} className="relay-preview">
+      <Stack gap="sm">
+        <Text size="sm"><strong>{title}</strong> · {getTheme(playground.look)?.label}</Text>
+        <Code>{themeJsx(playground)}</Code>
+        <Row><Button size="sm">Primary</Button><Button size="sm" variant="secondary">Secondary</Button></Row>
+        <Row><Badge tone="success" dot>Healthy</Badge><Badge>Draft</Badge></Row>
+        <Progress label="Rollout" value={64} showValue />
+        <Switch label="Live updates" defaultChecked />
+      </Stack>
+    </Theme>
+  );
+}
+
 export default function Gallery() {
   // A look is a named preset; the controls below override single settings of it.
-  const [look, setLook] = useState("forge");
-  const [accent, setAccent] = useState<AccentPreset | "">("");
-  const [custom, setCustom] = useState("");
-  const [radiusChoice, setRadius] = useState<Radius | "">("");
-  const [densityChoice, setDensity] = useState<Density | "">("");
+  // The playground lives in Relay's saved document (see layout.tsx), so a saved copy reopens with it.
+  const { doc: { playground }, setPlayground } = useRelay();
+  const { look, accent, custom, radius: radiusChoice, density: densityChoice } = playground;
+  const set = (patch: Partial<Playground>) => setPlayground((prev) => ({ ...prev, ...patch }));
+  const setCustom = (value: string) => set({ custom: value });
+  const setRadius = (value: Radius | "") => set({ radius: value });
+  const setDensity = (value: Density | "") => set({ density: value });
+  const compare = useDisclosure();
+  const [manual, setManual] = useState<string | null>(null);
+  const target = sectionFor(useSearchParams().get("c"));
+  useEffect(() => {
+    if (!target) return;
+    // After the router's own scroll handling.
+    const frame = requestAnimationFrame(() => {
+      const el = document.getElementById(`section-${target}`);
+      el?.scrollIntoView({ block: "start" });
+      el?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [target]);
   const base = getTheme(look)?.settings ?? {};
   const radius = radiusChoice || base.radius || "md";
   const density = densityChoice || base.density || "comfortable";
@@ -80,23 +126,27 @@ export default function Gallery() {
               title="Component gallery"
               description="Change the accent, corners and density, and every component below follows."
               eyebrow={<Breadcrumbs items={[{ label: "Workspace", href: "/" }, { label: "Component gallery" }]} />}
-              actions={<Button iconStart={<Icon name="spark" />} onClick={() => toast({ title: "Theme copied", tone: "success" })}>Copy theme</Button>}
+              actions={<ActionFan label="Theme actions" actions={[
+                { id: "copy", label: "Copy theme", icon: <Icon name="copy" />,
+                  onSelect: () => void copyText(themeJsx(playground), "Copied", setManual) },
+                { id: "compare", label: "Compare", icon: <Icon name="search" />, onSelect: compare.onOpen },
+                { id: "reset", label: "Reset", icon: <Icon name="x" />, onSelect: () => {
+                  setPlayground(DEFAULT_PLAYGROUND);
+                  toast("Theme reset to the defaults");
+                } },
+              ]} />}
             />
 
-            <Section title="Theme">
+            <Section id="theme">
               <Select label="Look" description={getTheme(look)?.description} value={look} onChange={(event) => {
-                setLook(event.currentTarget.value);
-                setAccent("");
-                setCustom("");
-                setRadius("");
-                setDensity("");
+                setPlayground({ ...DEFAULT_PLAYGROUND, look: event.currentTarget.value });
               }}>
                 {themes.map((theme) => <option key={theme.name} value={theme.name}>{theme.label}</option>)}
               </Select>
               <Grid columns={2}>
                 <Select label="Accent" value={accent} onChange={(event) => {
-                  setCustom("");
-                  setAccent(event.currentTarget.value as AccentPreset | "");
+                  const value = event.currentTarget.value;
+                  set({ custom: "", accent: accents.find((name) => name === value) ?? "" });
                 }}>
                   <option value="">From the look</option>
                   {accents.map((name) => <option key={name} value={name}>{name}</option>)}
@@ -112,7 +162,7 @@ export default function Gallery() {
               </Row>
             </Section>
 
-            <Section title="Actions">
+            <Section id="actions">
               <Row>
                 <Button id="primary">Primary</Button>
                 <Button variant="secondary">Secondary</Button>
@@ -135,7 +185,7 @@ export default function Gallery() {
                   <Button variant="secondary" size="sm" aria-label="Zoom in"><Icon name="plus" /></Button>
                 </ButtonGroup>
                 <Tooltip content="Copy the share link">
-                  <IconButton label="Copy link" onClick={() => toast("Link copied")}><Icon name="copy" /></IconButton>
+                  <IconButton label="Copy link" onClick={() => void copyText(location.href, "Link copied", setManual)}><Icon name="copy" /></IconButton>
                 </Tooltip>
                 <Menu label="Release" items={[
                   { label: "Rename", icon: <Icon name="settings" />, onSelect: () => toast("Renamed") },
@@ -152,10 +202,15 @@ export default function Gallery() {
                   </Stack>
                 </Popover>
                 <Button variant="secondary" onClick={drawer.onOpen}>Open details</Button>
+                <ActionFan label="Release actions" direction="up" align="start" actions={[
+                  { id: "share", label: "Share", icon: <Icon name="external" />, onSelect: () => toast("Shared") },
+                  { id: "duplicate", label: "Duplicate", icon: <Icon name="copy" />, onSelect: () => toast("Duplicated") },
+                  { id: "star", label: "Star", icon: <Icon name="star" />, onSelect: () => toast("Starred") },
+                ]} />
               </Row>
             </Section>
 
-            <Section title="Fields">
+            <Section id="fields">
               <Grid columns={2}>
                 <Stack>
                   <Switch label="Live updates" description="Refresh metrics as they arrive." checked={live}
@@ -171,7 +226,7 @@ export default function Gallery() {
               </Grid>
             </Section>
 
-            <Section title="Status and data">
+            <Section id="status">
               <Grid columns={4}>
                 <Stat label="Deploys" value="128" change="+12%" trend="up" hint="vs last week" />
                 <Stat label="Failures" value="3" change="-40%" trend="down" />
@@ -201,7 +256,7 @@ export default function Gallery() {
               </Alert>
             </Section>
 
-            <Section title="Disclosure and media">
+            <Section id="disclosure">
               <Grid columns={2}>
                 <Accordion items={[
                   { value: "what", title: "What is Forge UI?", content: "A component library built into the forge binary." },
@@ -212,7 +267,7 @@ export default function Gallery() {
               </Grid>
             </Section>
 
-            <Section title="Game HUD">
+            <Section id="hud">
               <div className="relay-stage">
                 <Hud>
                   <HudSlot position="top-left" panel><Bar label="Health" value={health} tone={health < 30 ? "danger" : "success"} showValue /></HudSlot>
@@ -234,6 +289,19 @@ export default function Gallery() {
             <Progress label="Error budget" value={88} tone="success" showValue />
           </Stack>
         </Drawer>
+        <Dialog open={compare.open} onOpenChange={compare.setOpen} title="Compare themes" size="lg"
+          description="The default look beside your current settings." footer={<Button onClick={compare.onClose}>Done</Button>}>
+          <div className="relay-compare">
+            <ThemePreview playground={DEFAULT_PLAYGROUND} title="Original" />
+            <ThemePreview playground={playground} title="Current" />
+          </div>
+        </Dialog>
+        <Dialog open={manual !== null} onOpenChange={(open) => { if (!open) setManual(null); }} title="Copy it yourself"
+          description="This browser did not allow copying to the clipboard. Select the text and copy it."
+          footer={<Button onClick={() => setManual(null)}>Done</Button>}>
+          <Textarea label="Text to copy" readOnly rows={4} value={manual ?? ""} autoFocus
+            onFocus={(event) => event.currentTarget.select()} />
+        </Dialog>
         <Toaster label="Gallery notifications" />
       </Theme>
     </main>

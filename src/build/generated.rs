@@ -61,6 +61,8 @@ pub const UI_FILES: &[(&str, &str)] = &[
     ("overlay.tsx", include_str!("../../packages/forge-ui/src/overlay.tsx")),
     ("data.tsx", include_str!("../../packages/forge-ui/src/data.tsx")),
     ("command.tsx", include_str!("../../packages/forge-ui/src/command.tsx")),
+    ("fan-state.ts", include_str!("../../packages/forge-ui/src/fan-state.ts")),
+    ("fan.tsx", include_str!("../../packages/forge-ui/src/fan.tsx")),
     ("layout.tsx", include_str!("../../packages/forge-ui/src/layout.tsx")),
     ("game.tsx", include_str!("../../packages/forge-ui/src/game.tsx")),
     ("styles.css", include_str!("../../packages/forge-ui/styles.css")),

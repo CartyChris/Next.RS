@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "lowercase": "ascii",
+  "token_regex": "[a-z0-9]+",
+  "features": "term counts over vocab.json indices; out-of-vocabulary tokens are dropped",
+  "normalisation": "l2",
+  "zero_vector": "texts with no in-vocabulary token stay all zeros",
+  "dtype": "float32"
+}

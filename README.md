@@ -260,6 +260,7 @@ QuickJS is an interpreter, so JS-heavy React SSR is several times slower than a 
 - [Guide](docs/GUIDE.md): routing, pages, layouts, loaders, APIs, targets, modules, configuration, security, deployment
 - [Agent guide](docs/AGENT_GUIDE.md): the one-page version for coding agents; also `forge docs --read agents`
 - [Rust models and mobile 3D](docs/MODELS.md): Cargo/WASM integration, mesh ABI, renderer fallback, touch/gamepad controls and browser verification
+- [Games](docs/GAME.md): the Beacon Course template, an offline single-file 3D game with browser-free tests
 - [Forge UI](docs/FORGE_UI.md) and [design rules](docs/DESIGN.md): components, looks, tokens, and what good looks like
 - [Architecture](docs/ARCHITECTURE.md): how the build, runtime and server fit together, and why
 - [Status](docs/STATUS.md): what is implemented, mapped against the original milestone plan

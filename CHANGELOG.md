@@ -6,6 +6,17 @@
 - Added strict offline single-HTML builds: `forge build --target single-html --offline` or `build.offline` fails on any runtime URL not allowed by `build.offlineAllow`, removes the failed artifact, and adds a hash-pinned Content-Security-Policy `<meta>`.
 - Single-html builds write `.forge/build-report.json` (sizes, payloads, URLs, largest modules and npm packages with licenses) and enforce `build.budget` (`maxBytes`, `maxGzipBytes`).
 - Hash-mode routing resolves paths against `file:///` instead of a placeholder `http://` base, so the client runtime contains no network URL.
+- `forge inspect <file.html> [--json]` lists what a single HTML file holds: sections, embedded payloads by type, duplicate bytes, workers, WASM and every URL with its class (runtime, allowed, reference).
+- `forge build --target single-html --offline` (or `build.offline`) fails on runtime URLs, leaves no artifact behind, and pins a hash-based CSP with `connect-src data: blob:`; `build.offlineAllow` lists exceptions. URLs only in comments or library error messages are classed as references, so React and three.js apps need no config.
+- `.forge/build-report.json` for every single-HTML build, and `build.budget` (`maxBytes`, `maxGzipBytes`) size budgets.
+- Static files: single `Range` requests (206/416, `If-Range`), `Last-Modified` / `If-Modified-Since`, `Vary` on 304; fixed `Accept-Encoding` q-values (`gzip;q=0.5` is now accepted).
+- `remainingBudget(capacity, usage, reserve)` in forge:ai and `nextrs::budget::remaining_budget` in Rust, checked against shared vectors.
+- forge:file: `useDocument` versioned documents (`version`, `migrate`, readable `error` for newer files) and draft recovery (`draft: true`, `restoreDraft`/`discardDraft`); pure `encodeState`/`decodeState`/`migrateState`.
+- forge-ui: `ActionFan` expanding action button; `rust-glass` look; `glass-rim`/`glass-tint` tokens.
+- Relay: palette entries for every gallery section and component with `?c=` deep links; real Copy theme / Copy link with a manual-copy fallback; Reset and Compare; saves itself as a portable document.
+- `forge new -t course`: Beacon Course, an original 3D course game (seeded solvable levels, deterministic fixed-step sim, versioned save/resume, three.js WebGPU→WebGL2 or Canvas2D renderer switchable live). docs/GAME.md.
+- `examples/ai-harness`: an offline document router running a real ONNX model (trained in numpy on original MIT data) on ONNX Runtime Web 1.31.1 in a worker, with parity tests against Python onnxruntime and redacted session export.
+- `forge test` skips files that import `node:` modules.
 
 ## 2026-11-29 — Offline catalogs, native notes and procedural assets
 
