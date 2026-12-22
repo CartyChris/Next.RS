@@ -144,7 +144,7 @@ pub const TEMPLATES: &[(&str, &str, Files)] = &[
             "app/page.tsx", "app/layout.tsx", "app/harness.css", "app/router.worker.ts", "app/sample.md",
             "app/_harness/connected.tsx", "app/_harness/preprocess.d.ts", "app/_harness/preprocess.js",
             "app/_harness/protocol.ts", "app/_harness/redact.d.ts", "app/_harness/redact.js",
-            "app/_harness/router-core.d.ts", "app/_harness/router-core.js",
+            "app/_harness/router-core.d.ts", "app/_harness/router-core.js", "app/_harness/start-router.ts",
             "model/MODEL_LICENSE", "model/labels.json", "model/model-manifest.json", "model/preprocess.json",
             "model/vectors.json", "model/vocab.json",
             "test/built.test.mjs", "test/parity.test.mjs", "test/preprocess.test.mjs", "test/redact.test.mjs",

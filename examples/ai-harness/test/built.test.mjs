@@ -10,16 +10,26 @@ import vm from "node:vm";
 const htmlUrl = new URL("../dist/index.html", import.meta.url);
 const skip = existsSync(htmlUrl) ? false : "dist/index.html not built (npm run build)";
 
-function pageScript(html) {
-  const m = html.match(/const s="([^"]*)",I=\[0,10,13,34,92,60\],b=new Uint8Array\((\d+)\)/);
-  if (!m) return html; // not packed
-  const [s, len] = [m[1], Number(m[2])];
+function unbase122(s, len) {
   const I = [0, 10, 13, 34, 92, 60];
   const b = new Uint8Array(len);
   let a = 0, k = 0, j = 0;
   const p = (g) => { a = ((a << 7) | g) & 16383; if ((k += 7) > 7) b[j++] = a >> (k -= 8); };
   for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); if (c > 127) { p(I[(c >> 7) - 1]); p(c & 127); } else p(c); }
   return inflateRawSync(b).toString("utf8");
+}
+
+// All the page's code: the packed app script, or every chunk of a build with lazy chunks.
+function pageScript(html) {
+  const chunks = [...html.matchAll(/<script type="application\/x-forge-chunk"([^>]*)>([\s\S]*?)<\/script>/g)];
+  if (chunks.length) {
+    return chunks.map(([, attrs, text]) => {
+      const len = attrs.match(/ data-deflated="(\d+)"/);
+      return len ? unbase122(text, Number(len[1])) : text;
+    }).join("\n");
+  }
+  const m = html.match(/const s="([^"]*)",I=\[0,10,13,34,92,60\],b=new Uint8Array\((\d+)\)/);
+  return m ? unbase122(m[1], Number(m[2])) : html;
 }
 
 function workerSource(js) {

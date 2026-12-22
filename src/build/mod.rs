@@ -8,6 +8,7 @@
 
 pub mod analyze;
 pub mod bundle;
+pub mod chunks;
 pub mod generated;
 pub mod html;
 pub mod inspect;
@@ -218,6 +219,30 @@ fn aliases(project: &Project, side: Side) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
+/// `build.*` Rolldown options for one side. Banner and footer go on client code, `external`
+/// on the server bundle of the server target only (validated at load).
+fn rolldown_options(project: &Project, side: Side) -> bundle::RolldownOptions {
+    let b = &project.config.build;
+    let client = side == Side::Client;
+    let resolve = b.resolve.clone().map(|mut r| {
+        for to in r.alias.values_mut() {
+            if to.starts_with("./") || to.starts_with("../") {
+                *to = project.root.join(&*to).to_string_lossy().into_owned();
+            }
+        }
+        r
+    });
+    bundle::RolldownOptions {
+        legal_comments: b.legal_comments,
+        banner: b.banner.clone().filter(|_| client),
+        footer: b.footer.clone().filter(|_| client),
+        external: if client || project.target != Target::Server { Vec::new() } else { b.external.clone() },
+        resolve,
+        chunks: b.chunks.clone(),
+        treeshake: b.treeshake,
+    }
+}
+
 fn spec(project: &Project, input: (&str, &Path), side: Side) -> BundleSpec {
     let gen_dir = project.generated_dir();
     let client = side == Side::Client;
@@ -225,9 +250,9 @@ fn spec(project: &Project, input: (&str, &Path), side: Side) -> BundleSpec {
         root: project.root.clone(),
         inputs: vec![(input.0.to_string(), input.1.to_path_buf())],
         side,
-        minify: client && project.minify(),
-        sourcemap: client && project.sourcemap(),
-        split: client && project.target != Target::SingleHtml,
+        minify: if client { project.minify() } else { crate::config::Minify::Bool(false) },
+        sourcemap: if client { project.sourcemap() } else { crate::config::Sourcemap::Off },
+        split: client && project.target != Target::SingleHtml && project.config.build.code_splitting != Some(false),
         inline_assets: project.target == Target::SingleHtml,
         define: defines(project, !client),
         aliases: aliases(project, side),
@@ -237,6 +262,7 @@ fn spec(project: &Project, input: (&str, &Path), side: Side) -> BundleSpec {
         policy: Policy { allow_eval: project.config.security.allow_eval },
         depth: 0,
         classic: false,
+        rolldown: Arc::new(rolldown_options(project, side)),
     }
 }
 
@@ -787,16 +813,11 @@ async fn build_single(
     }
     let static_data = Value::Object(data).to_string();
     let generated = emit(Some(&static_data))?;
-    let client = bundle::bundle(spec(project, ("client", &generated.client_entry), Side::Client)).await?;
+    let client = single_client(project, &generated).await?;
     let build_id = client_build_id(build_id, &client);
     let build_id = build_id.as_str();
     let js = &client.entry("client").context("client bundle has no entry chunk")?.code;
-    if client.chunks.len() > 1 {
-        bail!(
-            "single-html: the client bundle split into {} chunks; remove dynamic import() of app code",
-            client.chunks.len()
-        );
-    }
+    let linked = if client.chunks.len() > 1 { chunks::link(&client, "client")? } else { Vec::new() };
 
     // Prerender `/` so the file shows content before the script runs.
     let home = plan.routes.iter().find(|r| r.kind == RouteKind::Page && r.pattern == "/");
@@ -809,6 +830,7 @@ async fn build_single(
         _ => (html::meta_tags(&Default::default(), &project.config.title), "null".to_string(), String::new()),
     };
     let doc = html::SingleFile {
+        chunks: &linked,
         lang: &project.config.lang,
         head_tags,
         css: &client.css,
@@ -819,7 +841,7 @@ async fn build_single(
         offline: project.config.build.offline,
         allow_eval: project.config.security.allow_eval,
     }
-    .render();
+    .render()?;
     let dist = project.dist_dir();
     let _ = std::fs::remove_dir_all(&dist);
     std::fs::create_dir_all(&dist)?;
@@ -859,6 +881,74 @@ async fn build_single(
     })
 }
 
+/// The single-html client bundle. Code splitting (lazy chunks in the file) is used when
+/// `build.codeSplitting` is true, or, unset, when app code `import()`s a module that Rolldown
+/// then puts in a chunk of its own. Otherwise everything is one script, as without splitting.
+async fn single_client(project: &Project, generated: &generated::Generated) -> Result<Bundle> {
+    let mut one = spec(project, ("client", &generated.client_entry), Side::Client);
+    one.split = project.config.build.code_splitting == Some(true);
+    if project.config.build.code_splitting.is_some() {
+        return bundle::bundle(one).await;
+    }
+    let first = bundle::bundle(one.clone()).await?;
+    if !lazy_import_survives(&first, !project.config.build.chunks.is_empty()) {
+        return Ok(first);
+    }
+    let split = bundle::bundle(BundleSpec { split: true, ..one }).await?;
+    let gen_dir = project.generated_dir().to_string_lossy().into_owned();
+    let root = project.root.to_string_lossy().into_owned();
+    // Route modules always get chunks of their own: only an `import()` of an app module (or of a
+    // build.chunks group) is a lazy chunk the app asked for.
+    let targets: std::collections::HashSet<&str> =
+        split.chunks.iter().flat_map(|c| c.dynamic_imports.iter().map(String::as_str)).collect();
+    let app_chunk = split.chunks.iter().any(|c| {
+        targets.contains(c.file.as_str())
+            && c.facade
+                .as_deref()
+                .is_none_or(|f| f.starts_with(&root) && !f.starts_with(&gen_dir) && !f.contains("/node_modules/"))
+    });
+    Ok(if app_chunk { split } else { first })
+}
+
+/// Whether an app `import()` is still live in the one-script bundle: its target module was
+/// rendered (an import behind a dead `import.meta.env` branch takes its target with it). A
+/// package import can only become an app chunk through a `build.chunks` group.
+fn lazy_import_survives(bundle: &Bundle, groups: bool) -> bool {
+    let rendered: Vec<&str> =
+        bundle.chunks.iter().flat_map(|c| &c.modules).filter(|(_, n)| *n > 0).map(|(id, _)| id.as_str()).collect();
+    bundle.app_dynamic_imports.iter().any(|(importer, spec)| {
+        if !(spec.starts_with("./") || spec.starts_with("../")) {
+            return groups;
+        }
+        let dir = Path::new(importer).parent().unwrap_or(Path::new("/"));
+        let base = normalize_path(&dir.join(spec));
+        let base = base.to_string_lossy();
+        rendered.iter().any(|id| match id.strip_prefix(&*base) {
+            Some(rest) => {
+                rest.is_empty()
+                    || (rest.starts_with('.') && !rest.contains('/'))
+                    || (rest.starts_with("/index.") && !rest[1..].contains('/'))
+            }
+            None => false,
+        })
+    })
+}
+
+/// `a/./b/../c` → `a/c`, without touching the file system.
+fn normalize_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Inspect the single file, write `build-report.json`, then enforce `offline` and `budget`.
 fn single_report(project: &Project, doc: &str, stats: &BundleStats) -> Result<inspect::BuildReport> {
     let build = &project.config.build;
@@ -866,13 +956,17 @@ fn single_report(project: &Project, doc: &str, stats: &BundleStats) -> Result<in
     let gzip_bytes = manifest::gzip_len(doc.as_bytes());
     let top_modules: Vec<(String, usize)> = stats.client.first().map(|c| c.modules.clone()).unwrap_or_default();
     let budget = build.budget.clone().unwrap_or_default();
-    let over: Vec<String> =
-        [("maxBytes", budget.max_bytes, doc.len()), ("maxGzipBytes", budget.max_gzip_bytes, gzip_bytes)]
-            .into_iter()
-            .filter_map(|(name, limit, actual)| {
-                limit.filter(|&l| actual as u64 > l).map(|l| format!("{actual} bytes is over {name} {l}"))
-            })
-            .collect();
+    let entry_bytes = inspection.entry_bytes;
+    let over: Vec<String> = [
+        ("maxBytes", budget.max_bytes, doc.len()),
+        ("maxGzipBytes", budget.max_gzip_bytes, gzip_bytes),
+        ("maxEntryBytes", budget.max_entry_bytes, entry_bytes),
+    ]
+    .into_iter()
+    .filter_map(|(name, limit, actual)| {
+        limit.filter(|&l| actual as u64 > l).map(|l| format!("{actual} bytes is over {name} {l}"))
+    })
+    .collect();
     let report = inspect::BuildReport {
         target: project.target.as_str(),
         offline: build.offline,
@@ -885,6 +979,7 @@ fn single_report(project: &Project, doc: &str, stats: &BundleStats) -> Result<in
         budget: inspect::BudgetReport {
             max_bytes: budget.max_bytes,
             max_gzip_bytes: budget.max_gzip_bytes,
+            max_entry_bytes: budget.max_entry_bytes,
             ok: over.is_empty(),
         },
         inspection,

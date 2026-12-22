@@ -119,6 +119,8 @@ node tests/browser/offline-demos.mjs "$D" artifacts/offline-demos
 
 Then by hand, in Safari (WebKit as shipped): open each `$D/*.html` by double-click, check it renders, then on `relay.html` press Cmd+S and reopen the saved copy.
 
+Lazy chunk check (by hand): with Wi-Fi off, open `demos/first-human-test.html` from `file://`, open DevTools > Network (or Sources), and click the button. Confirm a `blob:` module for `chunks/heavy` appears only after the click, the page shows or logs `42` (if the vanilla page doesn't display it, check the console), and no "integrity check" error appears. Repeat in Safari and confirm the same (this exercises `crypto.subtle` versus the built-in SHA-256 fallback on `file://`).
+
 ## 6. Native app (Tauri, Apple Silicon)
 
 ```bash

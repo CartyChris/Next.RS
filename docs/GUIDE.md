@@ -466,7 +466,7 @@ forge build --target single-html   # dist/index.html: one self-contained file
 | Client navigation | history | history | hash (`#/about`) |
 | Page cache / `forge:cache` server side | ✓ | | |
 | Works from `file://`, offline | | | ✓ |
-| Code splitting | per route | per route | one script |
+| Code splitting | per route | per route | one script, or lazy chunks inside the file |
 | Assets | hashed files | hashed files | data URLs |
 
 Single-html details:
@@ -475,7 +475,7 @@ Single-html details:
 - The script is compressed automatically once it is over 16 kB (`"build": { "compress": "auto" }`, the default; `true` / `false` force it). It is deflated and stored as base-122 text (7 bits per byte, against base64's 6), then inflated with `DecompressionStream` and imported as the same ES module. The examples' files come out 64–71% smaller: React 235 → 85 kB, three.js game 504 → 145 kB, Forge Arena 802 → 257 kB.
 - Compression requires the browser's Compression Streams API; Safari added it in 16.4. Use `build.compress: false` when targeting a browser without that API. Graphics, WASM and other application APIs still need their own compatibility checks; see [the browser guidance](MODELS.md#ios-and-verification-limits).
 - `public/` is not included; import assets from code so they are inlined.
-- Dynamic `import()` of app code is not allowed (everything is one script).
+- Dynamic `import()` of app code becomes a lazy chunk inside the same file (see [Lazy chunks in single HTML](#lazy-chunks-in-single-html)); without one, everything is one script, as before.
 - `import.meta.env.TARGET` is `"single-html"` (or `"server"` / `"static"`), a build-time constant.
 - Every single-html build writes `.forge/build-report.json`: total and gzip size, sections (CSS, boot data, script, unpacked JS), inlined `data:` payloads per MIME type and duplicates, workers, WASM, runtime URLs with context, the largest modules and their npm packages (version, license), and the budget result. `forge build` prints `Report: .forge/build-report.json · <classification> · N runtime URLs`.
 
@@ -498,7 +498,65 @@ forge inspect page.html --allow https://api.example.com/   # extra allowed prefi
 - What the offline CSP does not cover: scripts the app itself creates from `blob:` URLs (the app's own code may build and run them, as the unpacked module does), and navigation. `default-src 'none'` stops fetches, sockets, frames and form posts, but a link, `location.href = …` or `window.open` can still leave the page and carry data in the URL; the inspector reports such URLs, the CSP does not block them.
 - Inline script text is normalised before it is hashed: CR LF and lone CR become LF (as the HTML parser would do anyway), so the `sha256` in the CSP matches the bytes in the file. A NUL byte in the app script fails the offline build with its offset.
 - `--offline` and `build.offline` need `--target single-html`.
-- `"build": { "budget": { "maxBytes": 500000, "maxGzipBytes": 200000 } }` fails a single-html build that grows past either limit, naming the actual size and the three largest modules.
+- `"build": { "budget": { "maxBytes": 500000, "maxGzipBytes": 200000, "maxEntryBytes": 150000 } }` fails a single-html build that grows past a limit, naming the actual size and the three largest modules. `maxEntryBytes` limits the JavaScript decoded before the app starts: the module script plus the entry chunk and the chunks it statically imports (lazy chunks do not count).
+
+### Lazy chunks in single HTML
+
+```js
+// app/page.js
+export function mount(el) {
+  el.querySelector("button").onclick = async () => (await import("./heavy.js")).run();
+}
+```
+
+`forge build --target single-html` (with or without `--offline`) still writes one `dist/index.html`, but `heavy.js` and everything only it uses become a lazy chunk inside it, decoded the first time the `import()` runs:
+
+- Each chunk sits once in the `<head>` as an inert `<script type="application/x-forge-chunk" data-name="chunks/heavy.<hash>.js" data-kind="lazy" data-deflated="…">`. Lazy chunks are packed (deflate-raw + base-122, as the compressed app script) unless `build.compress` is `false`; the entry chunk follows `build.compress` like a one-script build.
+- The only executable script is a small loader (`id="__forge_app"`). `__forgeImport("chunks/x.js")` replaces each `import("./chunks/x.js")`; on its first call it decodes the chunk, first gives every chunk it statically imports a `blob:` URL (in dependency order, substituting the exact `"forge-chunk:<file>"` specifier Rolldown's import was rewritten to), then imports the chunk's own `blob:` URL. Results are cached, so a module shared by two lazy chunks is embedded, decoded and evaluated once.
+- Integrity: the loader carries each chunk's SHA-256 (of the bytes it decodes: the inflated code, or the element's text), and is itself pinned by the offline CSP hash. A chunk whose bytes do not match is never imported (`forge: chunk … failed its integrity check`). It reads chunk elements only from the direct children of `<head>`, so markup in the prerendered body cannot add or replace a chunk, and a name that appears twice there stops the app with an error. The digest is `crypto.subtle` where the page has it (secure contexts, which include `file://` in current browsers), otherwise a small SHA-256 built into the loader (a page served over plain `http`). The checks add about 1.9 KB to the loader plus about 70 bytes per chunk.
+- A chunk element anywhere in the file whose `data-name` repeats (for example one a page renders as raw HTML) fails `forge inspect` and the build; `inspect` matches the `type` in any letter case, as the browser does. A NUL byte in a chunk stored as plain text (`build.compress: false`, or a small entry chunk) fails the build with the chunk's name and offset, in every mode.
+- Chunks that import each other statically in a cycle cannot all get a `blob:` URL first; the build fails and names the chunks (Rolldown 1.3.2 normally avoids such cycles itself).
+- Workers inside a lazy chunk are still bundled into it (`__forgeWorkerUrl`), and `new URL("./asset", import.meta.url)` stays a `data:` URL.
+- The offline CSP is unchanged: the loader is hashed after every rewrite, chunk elements are not executable so they need no hash, and the decoded chunks run from `blob:`, which `script-src` already allows.
+- `forge inspect` lists the chunks (`entry`, `initial` = statically imported by the entry, `lazy`) with packed and decoded bytes, and decodes every chunk before scanning for payloads and URLs, so a runtime URL inside a lazy chunk still fails `--offline`. `.forge/build-report.json` has `chunks` and `entryBytes`.
+- When it splits: `build.codeSplitting` unset splits only when app code `import()`s a module that gets a chunk of its own (Forge's route modules then become chunks too); otherwise the output is byte-for-byte the one-script file. `"codeSplitting": true` always splits, `false` never does (dynamic imports are inlined).
+- `forge:file`'s `saveSelf` copies the head, so a saved copy keeps its chunks.
+- `forge pack` still inlines dynamic imports into one script.
+
+### Rolldown options
+
+Forge bundles with Rolldown 1.3.2 in-process. These `build` keys pass through to it; unset keeps Forge's defaults, and every key is validated (unknown keys and wrong values fail the build with the field named).
+
+```json
+{
+  "build": {
+    "minify": { "compress": true, "mangle": false, "keepNames": true, "removeWhitespace": true },
+    "sourcemap": "inline",
+    "legalComments": "none",
+    "banner": "/*! my-app 1.0 | MIT */",
+    "footer": "/* built with Next.RS */",
+    "resolve": { "conditions": ["custom"], "mainFields": ["module", "main"], "alias": { "@lib": "./src/lib" } },
+    "chunks": [{ "name": "vendor", "test": "[\\/]node_modules[\\/]", "priority": 10 }],
+    "treeshake": { "moduleSideEffects": false },
+    "codeSplitting": true,
+    "external": ["host-module"]
+  }
+}
+```
+
+| Key | Values | Notes |
+|---|---|---|
+| `minify` | `true`, `false`, `{ compress, mangle, keepNames, removeWhitespace }` | Default: on in production. The object maps to Rolldown's minify options (omitted fields default to `true`, `keepNames` to `false`); `keepNames` keeps function and class names through mangling. |
+| `sourcemap` | `true`, `false`, `"inline"`, `"hidden"` | `true`: `.map` files plus `sourceMappingURL`; `"hidden"`: `.map` files only; `"inline"`: a `data:` map in each chunk. Default: map files in dev builds of the server target. single-html accepts only `"inline"` and `false` (map files would be lost). |
+| `legalComments` | `"none"`, `"inline"` | Rolldown's default keeps `/*! … */` and `@license` comments inline. Rolldown 1.3.2 has no `"eof"`; it is rejected. |
+| `banner`, `footer` | strings | Placed verbatim before / after each client chunk after minification (Rolldown's `postBanner` / `postFooter`, so a minifier never strips them); not added to nested worker bundles. single-html rejects text containing `</script`. |
+| `external` | `["specifier", …]` | Server target only, for the server bundle: exact specifiers left as imports for the runtime. Any other target fails, since a browser cannot load bare imports. |
+| `resolve.conditions` | strings | Extra package `exports` conditions, added to `default`, `import`/`require` and `browser`. |
+| `resolve.mainFields` | strings | package.json fields tried in order; replaces the default `browser`, `module`, `main`. |
+| `resolve.alias` | `{ "from": "to" }` | `to` is a package specifier, or a project-relative path starting `./` / `../`. Merged with Forge's own `forge:*` modules, which cannot be aliased. |
+| `chunks` | `[{ name, test, priority? }]` | Rolldown advanced chunking groups: modules whose absolute id matches the `test` regex go to `chunks/<name>.<hash>.js`. Static and server builds, and single-html builds that split. `name` must match `[A-Za-z0-9_-]+`. |
+| `treeshake` | `true`, `false`, `{ moduleSideEffects }` | `false` keeps unused code; `moduleSideEffects: false` also drops modules imported only for their side effects (use with care: a CSS import is kept, other side-effect imports are not). |
+| `codeSplitting` | `true`, `false` | `false` turns off chunks for every target (dynamic imports are inlined). single-html: see above. |
 
 ### Self-saving single files
 
@@ -642,7 +700,7 @@ Types are written to `.forge/types/` (`forge.d.ts`, `forge-ui.d.ts` and configur
     "wasm": [],
     "offline": false,
     "offlineAllow": [],
-    "budget": { "maxBytes": 500000, "maxGzipBytes": 200000 }
+    "budget": { "maxBytes": 500000, "maxGzipBytes": 200000, "maxEntryBytes": 150000 }
   }
 }
 ```
@@ -651,6 +709,7 @@ Types are written to `.forge/types/` (`forge.d.ts`, `forge-ui.d.ts` and configur
 - `server.accessLog: true` prints one line per request in production (`forge dev` always does). Every response carries a `Server-Timing` header, so devtools show server time.
 - `security.csp`: `true` (default policy), `false` (no header), or a string (your policy; `{nonce}` is replaced per response).
 - Compile-time constants: `process.env.NODE_ENV`, `import.meta.env.MODE/DEV/PROD/SSR`, plus `build.define`.
+- Rolldown options (`minify` objects, `sourcemap` modes, `legalComments`, `banner`/`footer`, `external`, `resolve`, `chunks`, `treeshake`, `codeSplitting`): see [Rolldown options](#rolldown-options).
 - `build.wasm` is opt-in; each entry requires a unique lowercase `name` and a project-relative `manifestPath`. Optional `features: []` and `defaultFeatures: true` are passed to Cargo. Install Rust and the `wasm32-unknown-unknown` target, and commit the crate's `Cargo.lock`. Full configuration and ABI details are in [MODELS.md](MODELS.md).
 
 ## Security model

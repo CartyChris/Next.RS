@@ -9,7 +9,8 @@ use anyhow::{Context as _, Result};
 use base64::Engine as _;
 use serde::Serialize;
 
-use super::html::{DATA_ID, base122_decode};
+use super::chunks::ChunkKind;
+use super::html::{CHUNK_TYPE, DATA_ID, base122_decode};
 
 pub const OFFLINE: &str = "self-contained-offline";
 pub const CONNECTED: &str = "connected-client";
@@ -19,6 +20,11 @@ pub const CONNECTED: &str = "connected-client";
 pub struct Inspection {
     pub total_bytes: usize,
     pub sections: Sections,
+    /// The app's code: one `entry` script, or the chunks of a build with lazy chunks.
+    pub chunks: Vec<ChunkInfo>,
+    /// JavaScript decoded before the app starts: the module script(s) plus `entry` and
+    /// `initial` chunks (what `build.budget.maxEntryBytes` limits).
+    pub entry_bytes: usize,
     pub payloads: Vec<PayloadKind>,
     pub duplicates: Vec<Duplicate>,
     pub duplicate_bytes: usize,
@@ -41,6 +47,17 @@ pub struct Sections {
     /// The JavaScript they run, after unpacking.
     pub js_bytes: usize,
     pub packed: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChunkInfo {
+    pub name: String,
+    pub kind: ChunkKind,
+    /// Bytes of its text in the HTML.
+    pub packed_bytes: usize,
+    /// Bytes of JavaScript after unpacking.
+    pub decoded_bytes: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -140,6 +157,8 @@ pub struct Package {
 pub struct BudgetReport {
     pub max_bytes: Option<u64>,
     pub max_gzip_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_entry_bytes: Option<u64>,
     pub ok: bool,
 }
 
@@ -195,14 +214,33 @@ pub fn inspect_html(html: &str) -> Result<Inspection> {
     inspect_html_with(html, &[])
 }
 
-/// [`inspect_html`], classing URLs that start with an `allow` prefix as `allowed`.
-pub fn inspect_html_with(html: &str, allow: &[String]) -> Result<Inspection> {
+/// The pieces of a single HTML file that inspection reads.
+struct Parts<'h> {
+    sections: Sections,
+    css: Vec<&'h str>,
+    /// Each script's JavaScript after unpacking, with its chunk name (`app` for a plain script).
+    js: Vec<(String, String)>,
+    /// The markup with style and code contents cut out (the boot data stays).
+    rest: String,
+    chunks: Vec<ChunkInfo>,
+    entry_bytes: usize,
+}
+
+/// Every script's JavaScript as it runs: `(chunk name, code)`, `app` for a plain module script.
+pub fn decoded_scripts(html: &str) -> Result<Vec<(String, String)>> {
+    Ok(read_parts(html)?.js)
+}
+
+fn read_parts(html: &str) -> Result<Parts<'_>> {
     let mut sections = Sections::default();
     let mut css = Vec::new();
-    let mut js = Vec::new();
-    // The markup with style and code contents cut out (the boot data stays).
+    let mut js: Vec<(String, String)> = Vec::new();
     let mut rest = String::with_capacity(html.len());
     let mut last = 0;
+    let mut chunks: Vec<ChunkInfo> = Vec::new();
+    // Executable scripts: (bytes in the HTML, decoded bytes).
+    let mut apps: Vec<(usize, usize)> = Vec::new();
+    let mut entry_bytes = 0;
     let lower = html.to_ascii_lowercase();
     let mut at = 0;
     while let Some(off) = lower[at..].find('<') {
@@ -228,26 +266,70 @@ pub fn inspect_html_with(html: &str, allow: &[String]) -> Result<Inspection> {
             sections.data_bytes += text.len();
             at = end;
             continue;
+        } else if attr(attrs, "type").is_some_and(|t| t.eq_ignore_ascii_case(CHUNK_TYPE)) {
+            // ASCII case-insensitive, as `script[type=…]` matches in HTML documents.
+            sections.script_bytes += text.len();
+            let name = attr(attrs, "data-name").unwrap_or_default();
+            if chunks.iter().any(|c| c.name == name) {
+                anyhow::bail!(
+                    "duplicate chunk element {name:?}: a single-html file holds each chunk once (markup in the page, or the file was modified)"
+                );
+            }
+            let kind = attr(attrs, "data-kind").as_deref().and_then(ChunkKind::parse).unwrap_or(ChunkKind::Lazy);
+            let code = match attr(attrs, "data-deflated") {
+                Some(len) => {
+                    sections.packed = true;
+                    let corrupt = |why: String| anyhow::anyhow!("packed chunk {name} is corrupt: {why}");
+                    let len: usize = len.parse().map_err(|_| corrupt("bad data-deflated".into()))?;
+                    inflate(&base122_decode(text, len).map_err(corrupt)?).map_err(corrupt)?
+                }
+                None => text.to_string(),
+            };
+            if kind != ChunkKind::Lazy {
+                entry_bytes += code.len();
+            }
+            chunks.push(ChunkInfo { name: name.clone(), kind, packed_bytes: text.len(), decoded_bytes: code.len() });
+            js.push((name, code));
         } else {
             sections.script_bytes += text.len();
-            match unpack(text)? {
+            let code = match unpack(text)? {
                 Some(code) => {
                     sections.packed = true;
-                    js.push(code);
+                    code
                 }
-                None => js.push(text.to_string()),
-            }
+                None => text.to_string(),
+            };
+            entry_bytes += code.len();
+            apps.push((text.len(), code.len()));
+            js.push(("app".to_string(), code));
         }
         rest.push_str(&html[last..start]);
         last = end;
         at = end;
     }
     rest.push_str(&html[last..]);
-    sections.js_bytes = js.iter().map(String::len).sum();
+    sections.js_bytes = js.iter().map(|(_, code)| code.len()).sum();
+    if chunks.is_empty() {
+        // One script runs the whole app: report it as the entry.
+        chunks = apps
+            .iter()
+            .map(|&(packed_bytes, decoded_bytes)| ChunkInfo {
+                name: "app".into(),
+                kind: ChunkKind::Entry,
+                packed_bytes,
+                decoded_bytes,
+            })
+            .collect();
+    }
+    Ok(Parts { sections, css, js, rest, chunks, entry_bytes })
+}
 
+/// [`inspect_html`], classing URLs that start with an `allow` prefix as `allowed`.
+pub fn inspect_html_with(html: &str, allow: &[String]) -> Result<Inspection> {
+    let Parts { sections, css, js, rest, chunks, entry_bytes } = read_parts(html)?;
     let texts: Vec<(&str, Lang)> = js
         .iter()
-        .map(|code| (code.as_str(), Lang::Js))
+        .map(|(_, code)| (code.as_str(), Lang::Js))
         .chain(css.into_iter().map(|c| (c, Lang::Css)))
         .chain([(rest.as_str(), Lang::Markup)])
         .collect();
@@ -310,10 +392,12 @@ pub fn inspect_html_with(html: &str, allow: &[String]) -> Result<Inspection> {
         .map(|(mime, bytes, copies)| Duplicate { mime, bytes, copies })
         .collect();
     duplicates.sort_by_key(|d| std::cmp::Reverse(d.bytes * (d.copies - 1)));
-    let workers = js.iter().map(|code| code.matches("__forgeWorkerUrl(").count()).sum();
+    let workers = js.iter().map(|(_, code)| code.matches("__forgeWorkerUrl(").count()).sum();
     Ok(Inspection {
         total_bytes: html.len(),
         sections,
+        chunks,
+        entry_bytes,
         payloads: kinds.into_iter().map(|(mime, (count, bytes))| PayloadKind { mime, count, bytes }).collect(),
         duplicate_bytes: duplicates.iter().map(|d| d.bytes * (d.copies - 1)).sum(),
         duplicates,
@@ -336,13 +420,73 @@ fn unpack(script: &str) -> Result<Option<String>> {
     let len: usize =
         tail.split(')').next().and_then(|n| n.parse().ok()).ok_or_else(|| corrupt("missing byte length".into()))?;
     let bytes = base122_decode(text, len).map_err(corrupt)?;
-    let mut inflater = flate2::read::DeflateDecoder::new(&bytes[..]);
+    inflate(&bytes).map(Some).map_err(corrupt)
+}
+
+/// A whole deflate-raw stream as UTF-8 text.
+fn inflate(bytes: &[u8]) -> std::result::Result<String, String> {
+    let mut inflater = flate2::read::DeflateDecoder::new(bytes);
     let mut code = Vec::new();
-    inflater.read_to_end(&mut code).map_err(|e| corrupt(e.to_string()))?;
+    inflater.read_to_end(&mut code).map_err(|e| e.to_string())?;
     if inflater.total_in() != bytes.len() as u64 {
-        return Err(corrupt("data after the end of the deflate stream".into()));
+        return Err("data after the end of the deflate stream".into());
     }
-    String::from_utf8(code).map(Some).map_err(|e| corrupt(e.to_string()))
+    String::from_utf8(code).map_err(|e| e.to_string())
+}
+
+/// The value of attribute `name` (any letter case, quoted either way or not) in a start tag,
+/// entity-decoded. The first one counts when it repeats, as in the HTML parser.
+fn attr(tag: &str, name: &str) -> Option<String> {
+    let b = tag.as_bytes();
+    // Skip `<tagname`.
+    let mut i = b.iter().position(|c| c.is_ascii_whitespace() || *c == b'/' || *c == b'>').unwrap_or(b.len());
+    while i < b.len() {
+        while i < b.len() && (b[i].is_ascii_whitespace() || b[i] == b'/') {
+            i += 1;
+        }
+        if i >= b.len() || b[i] == b'>' {
+            return None;
+        }
+        let start = i;
+        while i < b.len() && !b[i].is_ascii_whitespace() && !matches!(b[i], b'=' | b'>' | b'/') {
+            i += 1;
+        }
+        let key = &tag[start..i];
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let mut value = "";
+        if i < b.len() && b[i] == b'=' {
+            i += 1;
+            while i < b.len() && b[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < b.len() && (b[i] == b'"' || b[i] == b'\'') {
+                let q = b[i];
+                let from = i + 1;
+                let to = b[from..].iter().position(|c| *c == q).map_or(b.len(), |p| from + p);
+                value = &tag[from..to];
+                i = to + 1;
+            } else {
+                let from = i;
+                while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'>' {
+                    i += 1;
+                }
+                value = &tag[from..i];
+            }
+        }
+        if key.eq_ignore_ascii_case(name) {
+            return Some(
+                value
+                    .replace("&quot;", "\"")
+                    .replace("&#39;", "'")
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&amp;", "&"),
+            );
+        }
+    }
+    None
 }
 
 struct DataUrl {
@@ -727,6 +871,18 @@ impl Inspection {
         let packed = if s.packed { "  (packed)" } else { "" };
         let _ = writeln!(out, "  script     {:>10}{packed}", kb(s.script_bytes));
         let _ = writeln!(out, "  js         {:>10}", kb(s.js_bytes));
+        let _ = writeln!(out, "Chunks       {} ({} before start-up)", self.chunks.len(), kb(self.entry_bytes));
+        let width = self.chunks.iter().map(|c| c.name.len()).max().unwrap_or(0);
+        for c in &self.chunks {
+            let _ = writeln!(
+                out,
+                "  {:<8} {:<width$} {:>10} packed {:>10} decoded",
+                c.kind.as_str(),
+                c.name,
+                kb(c.packed_bytes),
+                kb(c.decoded_bytes)
+            );
+        }
         let _ = writeln!(out, "Payloads");
         if self.payloads.is_empty() {
             let _ = writeln!(out, "  none");
@@ -787,6 +943,18 @@ mod tests {
         );
         assert!(i.urls[0].context.contains("fetch(\"https://api.example.com"));
         assert_eq!(i.classification, CONNECTED);
+    }
+
+    #[test]
+    fn attributes_in_any_case_and_quoting() {
+        let tag =
+            r#"<script TYPE='Application/X-Forge-Chunk' data-name=chunks/a.js data-NAME="second" data-kind = "lazy">"#;
+        assert_eq!(attr(tag, "type").as_deref(), Some("Application/X-Forge-Chunk"));
+        assert_eq!(attr(tag, "data-name").as_deref(), Some("chunks/a.js"), "the first one counts");
+        assert_eq!(attr(tag, "data-kind").as_deref(), Some("lazy"));
+        assert_eq!(attr(r#"<script async type="module">"#, "type").as_deref(), Some("module"));
+        assert_eq!(attr("<script>", "type"), None);
+        assert_eq!(attr(r#"<script data-x="a&amp;b">"#, "data-x").as_deref(), Some("a&b"));
     }
 
     #[test]

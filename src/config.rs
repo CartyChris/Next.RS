@@ -179,10 +179,12 @@ pub enum Csp {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct BuildConfig {
-    /// Defaults to true in production builds.
-    pub minify: Option<bool>,
-    /// Defaults to true in dev builds.
-    pub sourcemap: Option<bool>,
+    /// Defaults to true in production builds. `{ compress, mangle, keepNames, removeWhitespace }`
+    /// picks Rolldown's minifier passes.
+    pub minify: Option<Minify>,
+    /// `true` (map files), `"inline"`, `"hidden"` (map files, no `sourceMappingURL`) or `false`.
+    /// Defaults to true in dev builds of the server target.
+    pub sourcemap: Option<Sourcemap>,
     /// single-html: ship the script deflated and inflate it in the browser.
     /// `"auto"` (default) does so when it makes the file meaningfully smaller.
     pub compress: Compress,
@@ -199,6 +201,179 @@ pub struct BuildConfig {
     /// single-html: size limits for the output file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub budget: Option<Budget>,
+    /// Rolldown `legalComments`: keep `/*! … */` and `@license` comments (`"inline"`) or drop them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legal_comments: Option<LegalComments>,
+    /// Text placed verbatim before / after each client chunk (after minification).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub banner: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub footer: Option<String>,
+    /// Server target only: imports left to the runtime instead of bundled (exact specifiers).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub external: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolve: Option<ResolveConfig>,
+    /// Rolldown advanced chunking groups: modules whose id matches `test` go to chunk `name`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub chunks: Vec<ChunkGroup>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub treeshake: Option<Treeshake>,
+    /// Split dynamic imports into chunks. Unset: always for server and static; single-html
+    /// splits when app code lazy-loads a module with `import()`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_splitting: Option<bool>,
+}
+
+/// `build.minify`: a boolean, or which minifier passes run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum Minify {
+    Bool(bool),
+    Options(MinifyOptions),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct MinifyOptions {
+    pub compress: bool,
+    pub mangle: bool,
+    /// Keep function and class names (`fn.name`) through compression and mangling.
+    pub keep_names: bool,
+    pub remove_whitespace: bool,
+}
+
+impl Default for MinifyOptions {
+    fn default() -> Self {
+        Self { compress: true, mangle: true, keep_names: false, remove_whitespace: true }
+    }
+}
+
+/// `build.sourcemap`: `true`, `false`, `"inline"` or `"hidden"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sourcemap {
+    Off,
+    File,
+    Inline,
+    Hidden,
+}
+
+impl Serialize for Sourcemap {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Sourcemap::Off => s.serialize_bool(false),
+            Sourcemap::File => s.serialize_bool(true),
+            Sourcemap::Inline => s.serialize_str("inline"),
+            Sourcemap::Hidden => s.serialize_str("hidden"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Sourcemap {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        match BoolOrString::deserialize(d)? {
+            BoolOrString::Bool(true) => Ok(Sourcemap::File),
+            BoolOrString::Bool(false) => Ok(Sourcemap::Off),
+            BoolOrString::Str(s) if s == "inline" => Ok(Sourcemap::Inline),
+            BoolOrString::Str(s) if s == "hidden" => Ok(Sourcemap::Hidden),
+            BoolOrString::Str(s) => {
+                Err(serde::de::Error::custom(format!("expected true, false, \"inline\" or \"hidden\", found {s:?}")))
+            }
+        }
+    }
+}
+
+/// A boolean, or an object read as `T` (so its errors name the bad field).
+fn bool_or_object<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
+    d: D,
+    what: &str,
+) -> std::result::Result<std::result::Result<bool, T>, D::Error> {
+    match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Bool(b) => Ok(Ok(b)),
+        v @ serde_json::Value::Object(_) => {
+            serde_json::from_value(v).map(Err).map_err(|e| serde::de::Error::custom(format!("{what}: {e}")))
+        }
+        other => Err(serde::de::Error::custom(format!("{what}: expected true, false or an object, found {other}"))),
+    }
+}
+
+impl<'de> Deserialize<'de> for Minify {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        Ok(bool_or_object(d, "minify")?.map_or_else(Minify::Options, Minify::Bool))
+    }
+}
+
+impl<'de> Deserialize<'de> for Treeshake {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        Ok(bool_or_object(d, "treeshake")?.map_or_else(Treeshake::Options, Treeshake::Bool))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum BoolOrString {
+    Bool(bool),
+    Str(String),
+}
+
+/// `build.legalComments`, as Rolldown 1.3.2 supports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LegalComments {
+    None,
+    Inline,
+}
+
+impl<'de> Deserialize<'de> for LegalComments {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        match String::deserialize(d)?.as_str() {
+            "none" => Ok(LegalComments::None),
+            "inline" => Ok(LegalComments::Inline),
+            "eof" => Err(serde::de::Error::custom(
+                "legalComments \"eof\" is not supported by Rolldown 1.3.2; use \"none\" or \"inline\"",
+            )),
+            other => Err(serde::de::Error::custom(format!("expected \"none\" or \"inline\", found {other:?}"))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResolveConfig {
+    /// Extra package.json `exports` conditions (added to `default`, `import` and the platform's).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub conditions: Vec<String>,
+    /// package.json fields tried in order, replacing the platform default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub main_fields: Option<Vec<String>>,
+    /// Import specifier → package specifier or project-relative path (`./…`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub alias: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChunkGroup {
+    pub name: String,
+    /// A regular expression matched against module ids (absolute paths).
+    pub test: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u32>,
+}
+
+/// `build.treeshake`: a boolean, or `{ "moduleSideEffects": false }`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum Treeshake {
+    Bool(bool),
+    Options(TreeshakeOptions),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TreeshakeOptions {
+    /// `false`: a module whose exports are unused is dropped even if it has side effects.
+    pub module_side_effects: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -206,6 +381,9 @@ pub struct BuildConfig {
 pub struct Budget {
     pub max_bytes: Option<u64>,
     pub max_gzip_bytes: Option<u64>,
+    /// JavaScript decoded before the app starts: the entry chunk and what it statically imports.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_entry_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -296,6 +474,136 @@ impl Config {
                 }
             }
         }
+        self.build.check()
+    }
+}
+
+impl Config {
+    /// `build.resolve.alias` targets may not point into build outputs (outDir holds Forge's
+    /// generated runtime): they are rewritten on every build and are Forge's own.
+    fn check_alias_targets(&self, root: &Path) -> Result<()> {
+        use crate::build::analyze::{FOLD_PATH_CASE, path_is_under};
+        let Some(resolve) = &self.build.resolve else { return Ok(()) };
+        let normal = |p: &Path| -> PathBuf {
+            let mut out = PathBuf::new();
+            for c in p.components() {
+                match c {
+                    Component::ParentDir => {
+                        out.pop();
+                    }
+                    Component::CurDir => {}
+                    c => out.push(c),
+                }
+            }
+            out
+        };
+        let outputs = [("outDir", normal(&root.join(&self.out_dir))), ("distDir", normal(&root.join(&self.dist_dir)))];
+        for (from, to) in &resolve.alias {
+            let lexical = normal(&root.join(to));
+            // Through links too: the resolver follows them.
+            let real = std::fs::canonicalize(&lexical).ok();
+            for (name, dir) in &outputs {
+                let real_dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
+                if path_is_under(&lexical, dir, FOLD_PATH_CASE)
+                    || real.as_deref().is_some_and(|r| path_is_under(r, &real_dir, FOLD_PATH_CASE))
+                {
+                    bail!(
+                        "build.resolve.alias `{from}` points into {name} ({to}): build outputs and Forge's generated files cannot be aliased"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `build.banner` and `build.footer` become part of the client code, so the security policy
+    /// applies to them as to app modules. Each is checked alone, or as one wrapper when it only
+    /// parses together with the other.
+    fn check_addons(&self) -> Result<()> {
+        use crate::build::analyze::{Policy, analyze};
+        let policy = Policy { allow_eval: self.security.allow_eval };
+        let parts: Vec<(&str, &str)> = [("build.banner", &self.build.banner), ("build.footer", &self.build.footer)]
+            .into_iter()
+            .filter_map(|(n, t)| t.as_deref().map(|t| (n, t)))
+            .collect();
+        let alone: Vec<_> = parts.iter().map(|(n, t)| analyze(&format!("{n}.js"), t, policy)).collect();
+        let analyses = if alone.iter().all(|a| a.is_ok()) {
+            alone.into_iter().collect::<Result<Vec<_>>>()?
+        } else {
+            let joined = parts.iter().map(|(_, t)| *t).collect::<Vec<_>>().join("\n;\n");
+            let joined = analyze("build.banner+footer.js", &joined, policy)
+                .map_err(|e| anyhow::anyhow!("build.banner/build.footer is not valid JavaScript: {e}"))?;
+            vec![joined]
+        };
+        let violations: Vec<String> = analyses.iter().flat_map(|a| &a.violations).map(|v| format!("  {v}")).collect();
+        if !violations.is_empty() {
+            bail!("security policy violations:\n{}", violations.join("\n"));
+        }
+        Ok(())
+    }
+}
+
+impl BuildConfig {
+    /// Target-independent checks of the Rolldown options.
+    fn check(&self) -> Result<()> {
+        if let Some(resolve) = &self.resolve {
+            for (from, to) in &resolve.alias {
+                if from.is_empty() || to.is_empty() {
+                    bail!("build.resolve.alias entries need a non-empty specifier and target (got {from:?} → {to:?})");
+                }
+                if from.starts_with("forge:") {
+                    bail!("build.resolve.alias cannot override `{from}`: forge:* modules are provided by Forge");
+                }
+            }
+            if resolve.conditions.iter().chain(resolve.main_fields.iter().flatten()).any(|c| c.trim().is_empty()) {
+                bail!("build.resolve conditions and mainFields must be non-empty strings");
+            }
+        }
+        let mut names = BTreeSet::new();
+        for group in &self.chunks {
+            let name = &group.name;
+            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) {
+                bail!("build.chunks name {name:?} must match [A-Za-z0-9_-]+ (it becomes a file name)");
+            }
+            if !names.insert(name) {
+                bail!("duplicate build.chunks name {name:?}");
+            }
+            rolldown_utils::js_regex::HybridRegex::new(&group.test)
+                .map_err(|e| anyhow::anyhow!("build.chunks `{name}`: invalid test regex {:?}: {e}", group.test))?;
+        }
+        if self.external.iter().any(|e| e.trim().is_empty()) {
+            bail!("build.external entries must be non-empty import specifiers");
+        }
+        if let Some(e) =
+            self.external.iter().find(|e| e.starts_with("forge:") || crate::build::analyze::is_internal_specifier(e))
+        {
+            bail!("build.external cannot name `{e}`: forge:* modules and Forge's internal files are always bundled");
+        }
+        Ok(())
+    }
+
+    /// Options that only some targets can honour.
+    pub fn check_target(&self, target: Target) -> Result<()> {
+        if !self.external.is_empty() && target != Target::Server {
+            bail!(
+                "build.external is for the server target only: a {target} build runs in a browser, which cannot load bare imports"
+            );
+        }
+        if target == Target::SingleHtml {
+            if matches!(self.sourcemap, Some(Sourcemap::File | Sourcemap::Hidden)) {
+                bail!(
+                    "build.sourcemap {} cannot be used with single-html: the output is one file, so map files would be lost; use \"inline\" or false",
+                    if self.sourcemap == Some(Sourcemap::File) { "true" } else { "\"hidden\"" }
+                );
+            }
+            for (name, text) in [("banner", &self.banner), ("footer", &self.footer)] {
+                if text.as_deref().is_some_and(|t| t.to_ascii_lowercase().contains("</script")) {
+                    bail!(
+                        "build.{name} contains \"</script\", which would end the inline script of a single-html build"
+                    );
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -356,6 +664,9 @@ impl Project {
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
         config.check_dirs().with_context(|| format!("invalid {}", path.display()))?;
+        config.build.check_target(target).with_context(|| format!("invalid {}", path.display()))?;
+        config.check_alias_targets(&root).with_context(|| format!("invalid {}", path.display()))?;
+        config.check_addons().with_context(|| format!("invalid {}", path.display()))?;
         Ok(Self { root, config, target, mode })
     }
 
@@ -385,11 +696,17 @@ impl Project {
             .collect()
     }
 
-    pub fn minify(&self) -> bool {
-        self.config.build.minify.unwrap_or(!self.mode.is_dev())
+    /// The minifier setting for client code: unset is on in production builds.
+    pub fn minify(&self) -> Minify {
+        self.config.build.minify.unwrap_or(Minify::Bool(!self.mode.is_dev()))
     }
-    pub fn sourcemap(&self) -> bool {
-        self.config.build.sourcemap.unwrap_or(self.mode.is_dev()) && self.target == Target::Server
+    /// Client source maps. Unset: map files in dev builds of the server target.
+    pub fn sourcemap(&self) -> Sourcemap {
+        match self.config.build.sourcemap {
+            Some(s) => s,
+            None if self.mode.is_dev() && self.target == Target::Server => Sourcemap::File,
+            None => Sourcemap::Off,
+        }
     }
 }
 
@@ -507,6 +824,68 @@ mod tests {
         assert_eq!(parse("false").unwrap().build.compress, Compress::Off);
         assert_eq!(parse(r#""auto""#).unwrap().build.compress, Compress::Auto);
         assert!(parse(r#""yes""#).unwrap_err().to_string().contains("expected true, false or \"auto\""));
+    }
+
+    #[test]
+    fn rolldown_options_parse_validate_and_keep_the_default_serialization() {
+        // The build id hashes the serialized config: unset options must not change it.
+        assert_eq!(
+            serde_json::to_string(&BuildConfig::default()).unwrap(),
+            r#"{"minify":null,"sourcemap":null,"compress":"auto","define":{},"wasm":[]}"#
+        );
+        let parse = |j: &str| serde_json::from_str::<Config>(&format!(r#"{{"build":{j}}}"#));
+        let b = parse(r#"{"minify":{"mangle":false},"sourcemap":"inline","legalComments":"none","treeshake":{"moduleSideEffects":false}}"#)
+            .unwrap()
+            .build;
+        assert_eq!(b.minify, Some(Minify::Options(MinifyOptions { mangle: false, ..Default::default() })));
+        assert_eq!(b.sourcemap, Some(Sourcemap::Inline));
+        assert_eq!(b.legal_comments, Some(LegalComments::None));
+        assert_eq!(b.treeshake, Some(Treeshake::Options(TreeshakeOptions { module_side_effects: false })));
+        assert_eq!(parse(r#"{"minify":true,"sourcemap":false}"#).unwrap().build.sourcemap, Some(Sourcemap::Off));
+        let json = serde_json::to_string(&parse(r#"{"sourcemap":"hidden","minify":false}"#).unwrap().build).unwrap();
+        assert!(json.starts_with(r#"{"minify":false,"sourcemap":"hidden""#), "{json}");
+        for bad in [
+            r#"{"legalComments":"eof"}"#,
+            r#"{"sourcemap":"file"}"#,
+            r#"{"minify":{"mangel":true}}"#,
+            r#"{"treeshake":"no"}"#,
+            r#"{"chunks":[{"name":"v"}]}"#,
+            r#"{"resolve":{"condition":["x"]}}"#,
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        let checked = |j: &str| parse(j).unwrap().check_dirs();
+        assert!(checked(r#"{"resolve":{"alias":{"forge:ui":"x"}}}"#).is_err());
+        assert!(checked(r#"{"chunks":[{"name":"v","test":"("}]}"#).is_err());
+        assert!(checked(r#"{"chunks":[{"name":"v","test":"a"},{"name":"v","test":"b"}]}"#).is_err());
+        assert!(
+            checked(
+                r#"{"chunks":[{"name":"vendor","test":"[\\/]node_modules[\\/]"}],"resolve":{"alias":{"@x":"./x"}}}"#
+            )
+            .is_ok()
+        );
+        let target = |j: &str, t: Target| parse(j).unwrap().build.check_target(t);
+        assert!(target(r#"{"external":["x"]}"#, Target::Server).is_ok());
+        assert!(target(r#"{"external":["x"]}"#, Target::Static).is_err());
+        assert!(target(r#"{"sourcemap":true}"#, Target::SingleHtml).is_err());
+        assert!(target(r#"{"sourcemap":"inline"}"#, Target::SingleHtml).is_ok());
+        assert!(target(r#"{"footer":"</Script>"}"#, Target::SingleHtml).is_err());
+        assert!(target(r#"{"footer":"</Script>"}"#, Target::Server).is_ok());
+    }
+
+    #[test]
+    fn external_cannot_name_forge_internals() {
+        let check = |j: &str| serde_json::from_str::<Config>(&format!(r#"{{"build":{j}}}"#)).unwrap().check_dirs();
+        for bad in [
+            r#"["forge:data"]"#,
+            r#"["forge:internal/server"]"#,
+            r#"["ext:forge_runtime"]"#,
+            r#"["../.forge/generated/x.js"]"#,
+        ] {
+            let err = check(&format!(r#"{{"external":{bad}}}"#)).unwrap_err().to_string();
+            assert!(err.contains("build.external"), "{bad}: {err}");
+        }
+        assert!(check(r#"{"external":["host-provided-module"]}"#).is_ok());
     }
 
     #[test]

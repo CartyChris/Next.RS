@@ -22,4 +22,5 @@ python3 -m venv ~/venvs/ai && ~/venvs/ai/bin/pip install numpy==2.5.5 onnx==1.24
 - `tools/data.jsonl`: 200 original labelled snippets (MIT, see `model/MODEL_LICENSE`).
 - `model/preprocess.json`: ASCII-only lowercasing, `[a-z0-9]+` tokens, L2-normalised counts; `app/_harness/preprocess.js` implements it for the worker and the tests.
 - `model/model-manifest.json`: sha256 of every artifact; the worker refuses a model whose hash differs.
+- The worker (ONNX Runtime wasm + model, about 6.9 MB) is started from `app/_harness/start-router.ts`, which the page imports on the first Route. The single-html build keeps it as a lazy chunk inside the file, decoded only then (`forge inspect dist/index.html` lists it).
 - Export writes `router-session.json` with snippets, labels, probabilities, timings, model sha256 and runtime versions; emails, phone numbers, URLs with credentials and API-key-like strings are redacted.

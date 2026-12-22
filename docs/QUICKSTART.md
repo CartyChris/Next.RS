@@ -144,6 +144,18 @@ Budgets in `forge.config.json` fail a single-html build that grows past either l
 
 `build.offlineAllow` lists URL prefixes allowed in an offline build (never fetched: the CSP still blocks them). Details: [GUIDE.md, Strict offline single-HTML](GUIDE.md#strict-offline-single-html).
 
+Lazy-load code and it stays in the same file, decoded only when first used:
+
+```bash
+forge new app -t vanilla && cd app
+echo 'export function run() { document.title = "loaded"; }' > app/heavy.js
+# in app/page.js mount(): el.querySelector("#inc").onclick = async () => (await import("./heavy.js")).run();
+forge build --target single-html --offline   # still one dist/index.html
+forge inspect dist/index.html                # Chunks: entry client.<hash>.js, lazy chunks/heavy.<hash>.js
+```
+
+`"budget": { "maxEntryBytes": 150000 }` limits the code decoded at start-up. Rolldown's options (`minify`, `sourcemap: "inline"`, `legalComments`, `banner`, `resolve`, `chunks`, `treeshake`, `codeSplitting`, server-only `external`) go under `build`: [GUIDE.md, Rolldown options](GUIDE.md#rolldown-options).
+
 ## 9. Environment and proofs
 
 ```bash

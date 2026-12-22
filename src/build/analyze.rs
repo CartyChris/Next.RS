@@ -1,7 +1,11 @@
 //! Static analysis of app source with the Oxc parser: one parse yields the
 //! module's export names, literal config exports, and security-policy violations.
 
-use std::{collections::BTreeMap, fmt, path::Path};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Result, bail};
 use oxc::{
@@ -53,6 +57,8 @@ pub struct Analysis {
     /// `export const name = <number|boolean literal>`.
     pub literals: BTreeMap<String, Literal>,
     pub violations: Vec<Violation>,
+    /// Specifiers of `import("literal")` expressions: what the module lazy-loads.
+    pub dynamic_imports: Vec<String>,
 }
 
 impl Analysis {
@@ -73,6 +79,19 @@ impl Analysis {
 /// Specifiers app code may never import: engine internals and generated files.
 pub fn is_internal_specifier(spec: &str) -> bool {
     spec.starts_with("ext:") || spec.starts_with("forge:internal") || spec.contains(".forge/generated")
+}
+
+/// Case-insensitive file systems (macOS, Windows): `.FORGE` is `.forge` there.
+pub const FOLD_PATH_CASE: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+
+/// Whether `path` is `dir` or inside it, by components; `fold` compares them case-insensitively.
+/// Both should be canonical (or lexically normalized) already.
+pub fn path_is_under(path: &Path, dir: &Path, fold: bool) -> bool {
+    if !fold {
+        return path.starts_with(dir);
+    }
+    let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    lower(path).starts_with(lower(dir))
 }
 
 /// 1-based line and column (in characters) of a byte offset.
@@ -136,8 +155,9 @@ pub fn analyze(file: &str, source: &str, policy: Policy) -> Result<Analysis> {
         }
     }
 
-    let mut scan = Scan { file, source, policy, out: &mut out.violations };
+    let mut scan = Scan { file, source, policy, out: &mut out.violations, dynamic_imports: Vec::new() };
     scan.visit_program(&parsed.program);
+    out.dynamic_imports = scan.dynamic_imports;
     Ok(out)
 }
 
@@ -146,6 +166,7 @@ struct Scan<'s> {
     source: &'s str,
     policy: Policy,
     out: &'s mut Vec<Violation>,
+    dynamic_imports: Vec<String>,
 }
 
 impl Scan<'_> {
@@ -229,8 +250,16 @@ impl<'a> Visit<'a> for Scan<'_> {
     }
 
     fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
-        if let Expression::StringLiteral(s) = it.source.without_parentheses() {
-            self.check_specifier(s.span, s.value.as_str());
+        match it.source.without_parentheses() {
+            Expression::StringLiteral(s) => {
+                self.check_specifier(s.span, s.value.as_str());
+                self.dynamic_imports.extend(s.value.as_str().map(str::to_string));
+            }
+            // import(`https://…`): a template without substitutions is a literal too.
+            Expression::TemplateLiteral(t) if t.expressions.is_empty() && t.quasis.len() == 1 => {
+                self.check_specifier(t.span, t.quasis[0].value.cooked.as_ref().and_then(|c| c.as_str()));
+            }
+            _ => {}
         }
         walk::walk_import_expression(self, it);
     }
@@ -294,6 +323,14 @@ mod tests {
     }
 
     #[test]
+    fn counts_literal_dynamic_imports() {
+        let specs = |src: &str| analyze("app/page.js", src, Policy::default()).unwrap().dynamic_imports;
+        assert_eq!(specs("export const f = () => import('./heavy.js');"), ["./heavy.js"]);
+        assert!(specs("const a = import(`./x.js`); const b = import(name); import './c.js';").is_empty());
+        assert_eq!(specs("x ? import('./a.js') : import(\"pkg\");"), ["./a.js", "pkg"]);
+    }
+
+    #[test]
     fn denies_eval() {
         assert_eq!(rules("const x = eval('1+1');"), [Rule::Eval]);
         assert_eq!(rules("const x = (0, eval)('1');"), [Rule::Eval]);
@@ -312,6 +349,24 @@ mod tests {
         assert_eq!(rules("export * from 'ext:forge_cache';"), [Rule::InternalImport]);
         assert_eq!(rules("const m = await import('forge:internal/server');"), [Rule::InternalImport]);
         assert_eq!(rules("import x from '../.forge/generated/runtime/server.js';"), [Rule::InternalImport]);
+    }
+
+    #[test]
+    fn template_literal_dynamic_imports_are_checked_too() {
+        assert_eq!(rules("const m = import(`https://cdn.example/x.js`);"), [Rule::RemoteImport]);
+        assert_eq!(rules("const m = import(`../.forge/generated/runtime/store.js`);"), [Rule::InternalImport]);
+        assert_eq!(rules("const m = import(`./${name}.js`);"), []);
+    }
+
+    #[test]
+    fn paths_under_a_directory_with_and_without_case_folding() {
+        let gen_dir = Path::new("/p/.forge/generated");
+        assert!(path_is_under(Path::new("/p/.forge/generated/runtime/store.js"), gen_dir, false));
+        assert!(path_is_under(gen_dir, gen_dir, false));
+        assert!(!path_is_under(Path::new("/p/.forge/generated-x/a.js"), gen_dir, false));
+        assert!(!path_is_under(Path::new("/p/.FORGE/generated/a.js"), gen_dir, false));
+        assert!(path_is_under(Path::new("/p/.FORGE/Generated/a.js"), gen_dir, true));
+        assert!(!path_is_under(Path::new("/p/app/a.js"), gen_dir, true));
     }
 
     #[test]

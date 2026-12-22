@@ -1508,6 +1508,7 @@ dependencies = [
  "reqwest",
  "rolldown",
  "rolldown_common",
+ "rolldown_utils",
  "rquickjs",
  "serde",
  "serde_json",

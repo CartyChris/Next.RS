@@ -13,7 +13,7 @@ export const meta = { title: "Document Router · Next.RS AI harness", descriptio
 const Connected = import.meta.env.TARGET === "single-html" ? null : lazy(() => import("./_harness/connected"));
 
 const MAX_BYTES = 5 * 1024 * 1024;
-type Status = "loading" | "ready" | "running" | "done" | "cancelled" | "error";
+type Status = "idle" | "ready" | "running" | "done" | "cancelled" | "error";
 type Doc = { name: string; snippets: string[] };
 
 const pct = (p: number) => `${(p * 100).toFixed(1)}%`;
@@ -22,7 +22,7 @@ const ms = (v: number) => (v < 10 ? `${v.toFixed(2)} ms` : `${v.toFixed(0)} ms`)
 export default function DocumentRouter() {
   const worker = useRef<Worker | null>(null);
   const runId = useRef(0);
-  const [status, setStatus] = useState<Status>("loading");
+  const [status, setStatus] = useState<Status>("idle");
   const [info, setInfo] = useState<Ready | null>(null);
   const [doc, setDoc] = useState<Doc | null>(null);
   const [results, setResults] = useState<(Result | undefined)[]>([]);
@@ -31,16 +31,17 @@ export default function DocumentRouter() {
   const [over, setOver] = useState(false);
   const [connected, setConnected] = useState(false);
 
-  const spawn = useCallback(() => {
+  // The model loads on the first Route: the worker and everything it embeds are a lazy import.
+  const spawn = useCallback(async () => {
     worker.current?.terminate();
-    setStatus("loading");
-    const w = new Worker(new URL("./router.worker.ts", import.meta.url), { type: "module" });
+    const { startRouter } = await import("./_harness/start-router");
+    const w = startRouter();
     w.onmessage = (event: MessageEvent<unknown>) => {
       const msg = parseWorkerMessage(event.data);
       if (!msg) return;
       if (msg.type === "ready") {
         setInfo(msg);
-        setStatus("ready");
+        setStatus((s) => (s === "running" ? s : "ready"));
       } else if (msg.runId !== runId.current) {
         if (msg.type === "error" && msg.runId === null) { setError(msg.message); setStatus("error"); }
       } else if (msg.type === "result") {
@@ -59,12 +60,10 @@ export default function DocumentRouter() {
       setStatus("error");
     };
     worker.current = w;
+    return w;
   }, []);
 
-  useEffect(() => {
-    spawn();
-    return () => worker.current?.terminate();
-  }, [spawn]);
+  useEffect(() => () => worker.current?.terminate(), []);
 
   const load = useCallback(async (file: File) => {
     setError(null);
@@ -79,20 +78,23 @@ export default function DocumentRouter() {
 
   useEffect(() => onDrop((files) => { if (files[0]) void load(files[0]); }, { onOver: setOver }), [load]);
 
-  function route() {
-    if (!doc || !worker.current) return;
-    runId.current += 1;
+  async function route() {
+    if (!doc) return;
+    const id = ++runId.current;
     setResults([]);
     setTotalMs(null);
     setError(null);
     setStatus("running");
-    const request: RouteRequest = { type: "route", runId: runId.current, snippets: doc.snippets };
-    worker.current.postMessage(request);
+    const w = worker.current ?? (await spawn());
+    if (id !== runId.current) return;
+    const request: RouteRequest = { type: "route", runId: id, snippets: doc.snippets };
+    w.postMessage(request);
   }
 
   function cancel() {
     runId.current += 1;
-    spawn();
+    worker.current?.terminate();
+    worker.current = null;
     setStatus("cancelled");
   }
 
@@ -141,9 +143,9 @@ export default function DocumentRouter() {
           <Row>
             {busy
               ? <Button variant="danger" onClick={cancel}>Cancel</Button>
-              : <Button onClick={route} disabled={!doc || status === "loading"}>Route</Button>}
+              : <Button onClick={() => void route()} disabled={!doc}>Route</Button>}
             <Button variant="secondary" onClick={exportSession} disabled={!doc || !info || done === 0}>Export redacted session</Button>
-            <Badge tone={status === "error" ? "danger" : status === "cancelled" ? "warning" : status === "done" ? "success" : "neutral"} data-testid="status">{status === "loading" ? "loading model" : status}</Badge>
+            <Badge tone={status === "error" ? "danger" : status === "cancelled" ? "warning" : status === "done" ? "success" : "neutral"} data-testid="status">{status === "idle" ? "model loads on first Route" : status}</Badge>
           </Row>
           {error && <Alert tone="danger" live="polite" title="Routing failed">{error}</Alert>}
           {doc && (busy || done > 0) && <Progress label="Routing snippets" value={done} max={doc.snippets.length} showValue />}
