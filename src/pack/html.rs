@@ -266,10 +266,10 @@ pub async fn pack(p: &Arc<Packer>, html: &str) -> Result<String> {
                     )
                 }) {
                     outs.insert(i, Out::edit(Edit::Remove));
-                } else if rel.iter().any(|r| r.contains("icon")) {
-                    if let Some(url) = href {
-                        jobs.push(Job::Attr(i, "href", url));
-                    }
+                } else if rel.iter().any(|r| r.contains("icon"))
+                    && let Some(url) = href
+                {
+                    jobs.push(Job::Attr(i, "href", url));
                 }
             }
             "style" => jobs.push(Job::Style(i)),

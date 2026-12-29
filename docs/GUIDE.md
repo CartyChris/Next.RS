@@ -515,7 +515,7 @@ export function mount(el) {
 - The only executable script is a small loader (`id="__forge_app"`). `__forgeImport("chunks/x.js")` replaces each `import("./chunks/x.js")`; on its first call it decodes the chunk, first gives every chunk it statically imports a `blob:` URL (in dependency order, substituting the exact `"forge-chunk:<file>"` specifier Rolldown's import was rewritten to), then imports the chunk's own `blob:` URL. Results are cached, so a module shared by two lazy chunks is embedded, decoded and evaluated once.
 - Integrity: the loader carries each chunk's SHA-256 (of the bytes it decodes: the inflated code, or the element's text), and is itself pinned by the offline CSP hash. A chunk whose bytes do not match is never imported (`forge: chunk … failed its integrity check`). It reads chunk elements only from the direct children of `<head>`, so markup in the prerendered body cannot add or replace a chunk, and a name that appears twice there stops the app with an error. The digest is `crypto.subtle` where the page has it (secure contexts, which include `file://` in current browsers), otherwise a small SHA-256 built into the loader (a page served over plain `http`). The checks add about 1.9 KB to the loader plus about 70 bytes per chunk.
 - A chunk element anywhere in the file whose `data-name` repeats (for example one a page renders as raw HTML) fails `forge inspect` and the build; `inspect` matches the `type` in any letter case, as the browser does. A NUL byte in a chunk stored as plain text (`build.compress: false`, or a small entry chunk) fails the build with the chunk's name and offset, in every mode.
-- Chunks that import each other statically in a cycle cannot all get a `blob:` URL first; the build fails and names the chunks (Rolldown 1.3.2 normally avoids such cycles itself).
+- Chunks that import each other statically in a cycle cannot all get a `blob:` URL first; the build fails and names the chunks (Rolldown normally avoids such cycles itself).
 - Workers inside a lazy chunk are still bundled into it (`__forgeWorkerUrl`), and `new URL("./asset", import.meta.url)` stays a `data:` URL.
 - The offline CSP is unchanged: the loader is hashed after every rewrite, chunk elements are not executable so they need no hash, and the decoded chunks run from `blob:`, which `script-src` already allows.
 - `forge inspect` lists the chunks (`entry`, `initial` = statically imported by the entry, `lazy`) with packed and decoded bytes, and decodes every chunk before scanning for payloads and URLs, so a runtime URL inside a lazy chunk still fails `--offline`. `.forge/build-report.json` has `chunks` and `entryBytes`.
@@ -525,7 +525,7 @@ export function mount(el) {
 
 ### Rolldown options
 
-Forge bundles with Rolldown 1.3.2 in-process. These `build` keys pass through to it; unset keeps Forge's defaults, and every key is validated (unknown keys and wrong values fail the build with the field named).
+Forge bundles with Rolldown 1.6.0 in-process. These `build` keys pass through to it; unset keeps Forge's defaults, and every key is validated (unknown keys and wrong values fail the build with the field named).
 
 ```json
 {
@@ -548,7 +548,7 @@ Forge bundles with Rolldown 1.3.2 in-process. These `build` keys pass through to
 |---|---|---|
 | `minify` | `true`, `false`, `{ compress, mangle, keepNames, removeWhitespace }` | Default: on in production. The object maps to Rolldown's minify options (omitted fields default to `true`, `keepNames` to `false`); `keepNames` keeps function and class names through mangling. |
 | `sourcemap` | `true`, `false`, `"inline"`, `"hidden"` | `true`: `.map` files plus `sourceMappingURL`; `"hidden"`: `.map` files only; `"inline"`: a `data:` map in each chunk. Default: map files in dev builds of the server target. single-html accepts only `"inline"` and `false` (map files would be lost). |
-| `legalComments` | `"none"`, `"inline"` | Rolldown's default keeps `/*! … */` and `@license` comments inline. Rolldown 1.3.2 has no `"eof"`; it is rejected. |
+| `legalComments` | `"none"`, `"inline"` | Rolldown's default keeps `/*! … */` and `@license` comments inline. Rolldown 1.6.0 has no `"eof"`; it is rejected. |
 | `banner`, `footer` | strings | Placed verbatim before / after each client chunk after minification (Rolldown's `postBanner` / `postFooter`, so a minifier never strips them); not added to nested worker bundles. single-html rejects text containing `</script`. |
 | `external` | `["specifier", …]` | Server target only, for the server bundle: exact specifiers left as imports for the runtime. Any other target fails, since a browser cannot load bare imports. |
 | `resolve.conditions` | strings | Extra package `exports` conditions, added to `default`, `import`/`require` and `browser`. |

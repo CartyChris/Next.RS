@@ -102,10 +102,10 @@ impl ImportMap {
     pub fn resolve(&self, spec: &str, importer: &Url) -> Option<String> {
         let normalized = if url_like(spec) { absolute(spec, importer)? } else { spec.to_string() };
         for (scope, map) in &self.scopes {
-            if importer.as_str().starts_with(scope.as_str()) {
-                if let Some(v) = Self::lookup(map, &normalized) {
-                    return Some(v);
-                }
+            if importer.as_str().starts_with(scope.as_str())
+                && let Some(v) = Self::lookup(map, &normalized)
+            {
+                return Some(v);
             }
         }
         Self::lookup(&self.imports, &normalized)
@@ -180,17 +180,16 @@ impl<'a> Visit<'a> for Literals {
         }
     }
     fn visit_template_literal(&mut self, it: &TemplateLiteral<'a>) {
-        if it.expressions.is_empty() {
-            if let Some(cooked) = it.quasis.first().and_then(|q| q.value.cooked).and_then(|c| c.as_str()) {
-                if asset_like(cooked) {
-                    self.0.push(Literal {
-                        start: it.span.start as usize,
-                        end: it.span.end as usize,
-                        value: cooked.to_string(),
-                        module_relative: false,
-                    });
-                }
-            }
+        if it.expressions.is_empty()
+            && let Some(cooked) = it.quasis.first().and_then(|q| q.value.cooked).and_then(|c| c.as_str())
+            && asset_like(cooked)
+        {
+            self.0.push(Literal {
+                start: it.span.start as usize,
+                end: it.span.end as usize,
+                value: cooked.to_string(),
+                module_relative: false,
+            });
         }
         walk::walk_template_literal(self, it);
     }
@@ -201,16 +200,15 @@ impl<'a> Visit<'a> for Literals {
         });
         if let (true, true, Some(Expression::StringLiteral(s))) =
             (is_url, meta, it.arguments.first().and_then(|a| a.as_expression()))
+            && let Some(v) = s.value.as_str().filter(|v| asset_like(v))
         {
-            if let Some(v) = s.value.as_str().filter(|v| asset_like(v)) {
-                self.0.push(Literal {
-                    start: it.span.start as usize,
-                    end: it.span.end as usize,
-                    value: v.to_string(),
-                    module_relative: true,
-                });
-                return;
-            }
+            self.0.push(Literal {
+                start: it.span.start as usize,
+                end: it.span.end as usize,
+                value: v.to_string(),
+                module_relative: true,
+            });
+            return;
         }
         walk::walk_new_expression(self, it);
     }
@@ -221,7 +219,7 @@ impl<'a> Visit<'a> for Literals {
     fn visit_export_from_declaration(&mut self, _: &ExportFromDeclaration<'a>) {}
     fn visit_import_expression(&mut self, _: &ImportExpression<'a>) {}
     fn visit_property_key(&mut self, it: &PropertyKey<'a>) {
-        if let PropertyKey::StringLiteral(_) = it {
+        if matches!(it, PropertyKey::StaticStringLiteral(_) | PropertyKey::StringLiteral(_)) {
             return;
         }
         walk::walk_property_key(self, it);
@@ -493,10 +491,10 @@ impl Plugin for PackPlugin {
                 return Ok(None);
             }
             // The page's own node_modules first (component projects), then the workspace.
-            if let Some(importer) = args.importer.filter(|_| local) {
-                if let Ok(Ok(r)) = ctx.resolve(spec, Some(importer), None).await {
-                    return Ok(Some(HookResolveIdOutput::from_resolved_id(r)));
-                }
+            if let Some(importer) = args.importer.filter(|_| local)
+                && let Ok(Ok(r)) = ctx.resolve(spec, Some(importer), None).await
+            {
+                return Ok(Some(HookResolveIdOutput::from_resolved_id(r)));
             }
             let name = package_name(spec);
             let placed = self.p.npm.root(name, &self.p.range_for(name)).await?;
@@ -670,7 +668,7 @@ impl Packer {
             ),
             code_splitting: Some(rolldown::CodeSplittingMode::Bool(split)),
             chunk_filenames: split.then(|| "chunks/[name].[hash].js".to_string().into()),
-            // As for split single-html builds (src/build/bundle.rs): Rolldown 1.3.2 can otherwise
+            // As for split single-html builds (src/build/bundle.rs): Rolldown can otherwise
             // run shared runtime helpers out of source order.
             strict_execution_order: split.then_some(true),
             experimental: split

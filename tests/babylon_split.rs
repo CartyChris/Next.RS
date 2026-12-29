@@ -1,4 +1,4 @@
-//! Code splitting where Rolldown 1.3.2 merged its runtime helpers into a shared chunk that then ran
+//! Code splitting where Rolldown 1.3.2 (and still 1.6.0) merged its runtime helpers into a shared chunk that then ran
 //! before a chunk that comes first in source order (seen in the Babylon.js course variant): debug
 //! builds panicked in `compute_cross_chunk_links`, release builds evaluated the chunks out of order.
 

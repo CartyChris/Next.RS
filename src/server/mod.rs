@@ -234,10 +234,11 @@ impl PageCache {
         if self.epoch() != epoch {
             return;
         }
-        if entries.len() >= self.max && !entries.contains_key(&key) {
-            if let Some(oldest) = entries.iter().min_by_key(|(_, p)| p.stored).map(|(k, _)| k.clone()) {
-                entries.remove(&oldest);
-            }
+        if entries.len() >= self.max
+            && !entries.contains_key(&key)
+            && let Some(oldest) = entries.iter().min_by_key(|(_, p)| p.stored).map(|(k, _)| k.clone())
+        {
+            entries.remove(&oldest);
         }
         entries.insert(key, page);
     }
@@ -473,10 +474,11 @@ async fn route(server: Server, req: Request) -> Response {
     }
     let method = req.method().clone();
     let last = path.rsplit('/').next().unwrap_or_default();
-    if last.contains('.') && matches!(method, Method::GET | Method::HEAD) {
-        if let Some(resp) = files::serve_public(&app.project.public_dir(), &path, req.headers()).await {
-            return resp;
-        }
+    if last.contains('.')
+        && matches!(method, Method::GET | Method::HEAD)
+        && let Some(resp) = files::serve_public(&app.project.public_dir(), &path, req.headers()).await
+    {
+        return resp;
     }
     if path == "/_forge/data" {
         return data(&app, req.into_parts().0).await;
@@ -634,27 +636,25 @@ async fn page(app: &Arc<App>, route: &RouteEntry, params: routes::Params, req: P
     let shared = route.revalidate.is_some();
     let cacheable = shared && !dev;
     let render_headers = if shared { shared_page_headers(&req.headers) } else { req.headers.clone() };
-    if cacheable {
-        if let Some(hit) = app.pages.get(&key) {
-            if hit.stored.elapsed() > hit.ttl {
-                refresh_in_background(
-                    app.clone(),
-                    route.clone(),
-                    params.clone(),
-                    render_headers,
-                    req.uri.clone(),
-                    key.clone(),
-                );
-            }
-            let fresh = nonce();
-            let mut r = html_response(
-                StatusCode::from_u16(hit.status).unwrap_or(StatusCode::OK),
-                Body::from(hit.body(&fresh)),
-                hit.csp(&fresh).as_deref(),
+    if cacheable && let Some(hit) = app.pages.get(&key) {
+        if hit.stored.elapsed() > hit.ttl {
+            refresh_in_background(
+                app.clone(),
+                route.clone(),
+                params.clone(),
+                render_headers,
+                req.uri.clone(),
+                key.clone(),
             );
-            r.headers_mut().insert("x-forge-cache", HeaderValue::from_static("HIT"));
-            return r;
         }
+        let fresh = nonce();
+        let mut r = html_response(
+            StatusCode::from_u16(hit.status).unwrap_or(StatusCode::OK),
+            Body::from(hit.body(&fresh)),
+            hit.csp(&fresh).as_deref(),
+        );
+        r.headers_mut().insert("x-forge-cache", HeaderValue::from_static("HIT"));
+        return r;
     }
     let stream = route.streaming && !cacheable && !is_bot(&req.headers);
     let epoch = app.pages.epoch();
@@ -701,11 +701,10 @@ fn refresh_in_background(
         let epoch = app.pages.epoch();
         if let Ok(PageOut::Html { status: StatusCode::OK, body, csp, nonce }) =
             render_page(&app, &route.id, &params, &uri, &headers, false, false).await
+            && let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await
         {
-            if let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await {
-                let ttl = page_ttl(route.revalidate.unwrap_or(0.0));
-                app.pages.put(key, CachedPage::new(200, &bytes, csp.as_deref(), &nonce, ttl), epoch);
-            }
+            let ttl = page_ttl(route.revalidate.unwrap_or(0.0));
+            app.pages.put(key, CachedPage::new(200, &bytes, csp.as_deref(), &nonce, ttl), epoch);
         }
     });
 }

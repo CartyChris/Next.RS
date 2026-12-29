@@ -436,7 +436,7 @@ enum BoolOrString {
     Str(String),
 }
 
-/// `build.legalComments`, as Rolldown 1.3.2 supports it.
+/// `build.legalComments`, as Rolldown 1.6.0 supports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LegalComments {
@@ -450,7 +450,7 @@ impl<'de> Deserialize<'de> for LegalComments {
             "none" => Ok(LegalComments::None),
             "inline" => Ok(LegalComments::Inline),
             "eof" => Err(serde::de::Error::custom(
-                "legalComments \"eof\" is not supported by Rolldown 1.3.2; use \"none\" or \"inline\"",
+                "legalComments \"eof\" is not supported by Rolldown 1.6.0; use \"none\" or \"inline\"",
             )),
             other => Err(serde::de::Error::custom(format!("expected \"none\" or \"inline\", found {other:?}"))),
         }

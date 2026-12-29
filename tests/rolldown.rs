@@ -279,10 +279,17 @@ async fn a_chunk_import_cycle_fails_with_the_chunk_names() {
             assert!(err.contains("cycle (") && err.contains("chunks/ga.") && err.contains("chunks/gb."), "{err}");
         }
         Ok(_) => {
-            // Rolldown 1.3.2 breaks this cycle itself (it moves a2 next to b1); the file must then
-            // load in dependency order. The cycle error is unit-tested in build::chunks.
+            // Rolldown breaks this cycle itself: 1.3.2 moves a2 next to b1 (the file must then load
+            // in dependency order), 1.6.0 moves b1 into ga (one chunk). The cycle error is
+            // unit-tested in build::chunks.
             let run = run_loader(&root.join("dist/index.html"), &["chunks/ga."]);
-            assert!(run["steps"][0]["reads"].as_u64().unwrap() >= 2, "ga and gb: {run}");
+            let gb = run["chunks"].as_array().unwrap().iter().any(|c| c.as_str().unwrap().starts_with("chunks/gb."));
+            if gb {
+                assert!(run["steps"][0]["reads"].as_u64().unwrap() >= 2, "ga and gb: {run}");
+            } else {
+                let ga = chunk_code(&read(&root, "dist/index.html"), "chunks/ga.");
+                assert!(ga.contains("B1") && ga.contains("A2"), "b1 and a2 in ga: {ga}");
+            }
             assert_eq!(run["steps"][0]["sameModule"], true);
         }
     }
@@ -429,7 +436,7 @@ async fn legal_comments_banner_and_footer() {
     assert!(js(&root).contains("LEGAL_MARKER"));
     write(&root, "forge.config.json", r#"{"build":{"legalComments":"eof"}}"#);
     let err = build_err(&root, Target::SingleHtml).await;
-    assert!(err.contains("not supported by Rolldown 1.3.2"), "{err}");
+    assert!(err.contains("not supported by Rolldown 1.6.0"), "{err}");
 
     write(
         &root,

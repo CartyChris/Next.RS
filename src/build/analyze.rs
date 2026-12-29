@@ -197,14 +197,14 @@ impl Scan<'_> {
         if self.policy.allow_eval {
             return;
         }
-        if let Expression::Identifier(id) = callee.without_parentheses() {
-            if id.name == "Function" {
-                self.report(
-                    span,
-                    Rule::NewFunction,
-                    "`new Function` compiles code from strings and is denied (security.allowEval)".into(),
-                );
-            }
+        if let Expression::Identifier(id) = callee.without_parentheses()
+            && id.name == "Function"
+        {
+            self.report(
+                span,
+                Rule::NewFunction,
+                "`new Function` compiles code from strings and is denied (security.allowEval)".into(),
+            );
         }
     }
 }
@@ -218,12 +218,12 @@ impl<'a> Visit<'a> for Scan<'_> {
     }
 
     fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
-        if !self.policy.allow_eval && it.property.name == "eval" {
-            if let Expression::Identifier(obj) = it.object.without_parentheses() {
-                if matches!(obj.name.as_str(), "globalThis" | "window" | "self") {
-                    self.report(it.span, Rule::Eval, "`eval` is denied (security.allowEval)".into());
-                }
-            }
+        if !self.policy.allow_eval
+            && it.property.name == "eval"
+            && let Expression::Identifier(obj) = it.object.without_parentheses()
+            && matches!(obj.name.as_str(), "globalThis" | "window" | "self")
+        {
+            self.report(it.span, Rule::Eval, "`eval` is denied (security.allowEval)".into());
         }
         walk::walk_static_member_expression(self, it);
     }
@@ -420,15 +420,11 @@ pub fn find_asset_urls(file: &str, source: &str) -> Result<Vec<AssetUrl>> {
                     Some(Expression::StaticMemberExpression(m))
                         if m.property.name == "url" && matches!(m.object.without_parentheses(), Expression::ImportMeta(_))
                 );
-                if let (Some(spec), true) = (spec, base_is_meta_url) {
-                    if spec.starts_with("./") || spec.starts_with("../") {
-                        self.0.push(AssetUrl {
-                            start: it.span.start as usize,
-                            end: it.span.end as usize,
-                            specifier: spec,
-                        });
-                        return;
-                    }
+                if let (Some(spec), true) = (spec, base_is_meta_url)
+                    && (spec.starts_with("./") || spec.starts_with("../"))
+                {
+                    self.0.push(AssetUrl { start: it.span.start as usize, end: it.span.end as usize, specifier: spec });
+                    return;
                 }
             }
             walk::walk_new_expression(self, it);

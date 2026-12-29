@@ -17,7 +17,7 @@ use crate::{
 pub const FEATURES: &[&str] =
     &["core", "wasm", "react", "three", "ai-harness", "python-lab", "course", "browser", "native", "rattle", "linux"];
 
-const MSRV: (u64, u64) = (1, 87);
+const MSRV: (u64, u64) = (1, 98);
 const NODE_MAJOR: u64 = 22;
 const PLAYWRIGHT: &str = "1.62.1";
 
@@ -181,7 +181,14 @@ pub fn run(cwd: &Path, feature: Option<&str>, target: Target) -> Report {
             let fix = format!("rustup toolchain install stable (needs rustc >= {}.{})", MSRV.0, MSRV.1);
             checks.push(match on_path("rustc").and_then(|p| output(&p, &["--version"])) {
                 Some(v) if version_of(&v).is_some_and(|ver| ver >= MSRV) => ok("core", "rustc", true, v),
-                Some(v) => not_ok("core", "rustc", Status::Missing, true, format!("{v} is older than 1.87"), fix),
+                Some(v) => not_ok(
+                    "core",
+                    "rustc",
+                    Status::Missing,
+                    true,
+                    format!("{v} is older than {}.{}", MSRV.0, MSRV.1),
+                    fix,
+                ),
                 None => not_ok("core", "rustc", Status::Missing, true, "rustc not on PATH", fix),
             });
         } else {

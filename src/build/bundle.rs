@@ -124,13 +124,14 @@ impl BundleSpec {
         let (minify, keep_names) = match self.minify {
             Minify::Bool(on) => (RawMinifyOptions::Bool(on), None),
             Minify::Options(o) => (
-                RawMinifyOptions::Object(RawMinifyOptionsDetailed {
+                RawMinifyOptions::Object(Box::new(RawMinifyOptionsDetailed {
                     mangle: o.mangle.then(RawMangleOptions::default),
                     mangle_properties: None,
                     compress: o.compress.then(RawCompressOptions::default),
                     remove_whitespace: o.remove_whitespace,
                     ascii_only: false,
-                }),
+                    legal_comments: None,
+                })),
                 o.keep_names.then_some(true),
             ),
         };
@@ -186,8 +187,8 @@ impl BundleSpec {
             define: Some(self.define.iter().cloned().collect()),
             tsconfig: Some(TsConfig::Auto(true)),
             code_splitting: Some(code_splitting),
-            // Rolldown 1.3.2 can move its runtime helpers into a shared chunk that then runs before
-            // chunks that come first in source order (fixed upstream in 1.5.1, rolldown#12301).
+            // Rolldown (1.3.2, still 1.6.0) can move its runtime helpers into a shared chunk that then
+            // runs before chunks that come first in source order (tests/babylon_split.rs).
             // Strict order keeps source order; on-demand wrapping wraps only the modules that need it.
             strict_execution_order: self.split.then_some(true),
             experimental: self
@@ -355,10 +356,10 @@ pub async fn bundle(spec: BundleSpec) -> Result<Bundle> {
     let mut seen = std::collections::HashSet::new();
     for chunk in &out.chunks {
         for (id, _) in &chunk.modules {
-            if let Some(css) = state.css.get(id) {
-                if seen.insert(id.clone()) {
-                    out.css.push_str(&format!("/* {} */\n{}\n", relative(&spec.root, id), css.trim_end()));
-                }
+            if let Some(css) = state.css.get(id)
+                && seen.insert(id.clone())
+            {
+                out.css.push_str(&format!("/* {} */\n{}\n", relative(&spec.root, id), css.trim_end()));
             }
         }
     }
@@ -611,13 +612,14 @@ impl Plugin for ForgePlugin {
         // The policy follows where an import resolves, not how it is spelled (`./`, `//`, links,
         // aliases, tsconfig paths, another outDir). Rolldown then resolves it again as usual.
         let options = PluginContextResolveOptions { import_kind: args.kind, ..Default::default() };
-        if let Ok(resolved) = ctx.resolve(spec, Some(importer), Some(options)).await? {
-            if !resolved.external.is_external() && self.in_generated(resolved.id.as_str()) {
-                bail!(
-                    "`{spec}` (imported by {from}) is {}, one of Forge's generated files, which cannot be imported from app code; use the forge:* modules",
-                    relative(Path::new(&self.root), resolved.id.as_str())
-                );
-            }
+        if let Ok(resolved) = ctx.resolve(spec, Some(importer), Some(options)).await?
+            && !resolved.external.is_external()
+            && self.in_generated(resolved.id.as_str())
+        {
+            bail!(
+                "`{spec}` (imported by {from}) is {}, one of Forge's generated files, which cannot be imported from app code; use the forge:* modules",
+                relative(Path::new(&self.root), resolved.id.as_str())
+            );
         }
         Ok(None)
     }

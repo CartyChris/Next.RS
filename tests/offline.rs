@@ -105,7 +105,8 @@ async fn offline_build_ignores_urls_in_comments_and_error_text() {
         "// Based on https://example.org/article\n",
         "const shader = `\n\t// https://www.shadertoy.com/view/WtyXRy\n`;\n",
         "function fail(code) { return new Error(`https://react.dev/errors/` + code); }\n",
-        "export function mount(el) { el.textContent = shader + fail(1).message; }",
+        // A code only known at run time: Rolldown 1.6.0 folds `fail(1)` into one literal.
+        "export function mount(el) { el.textContent = shader + fail(el.childElementCount).message; }",
     );
     let root =
         project("offline-references", &[("app/page.js", page), ("forge.config.json", r#"{"build":{"offline":true}}"#)]);

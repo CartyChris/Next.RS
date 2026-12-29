@@ -270,10 +270,10 @@ impl KvCache {
             for k in expired {
                 self.remove(&k);
             }
-            if self.entries.len() >= Self::MAX_ENTRIES {
-                if let Some(k) = self.entries.keys().next().cloned() {
-                    self.remove(&k);
-                }
+            if self.entries.len() >= Self::MAX_ENTRIES
+                && let Some(k) = self.entries.keys().next().cloned()
+            {
+                self.remove(&k);
             }
         }
         self.remove(&key);
