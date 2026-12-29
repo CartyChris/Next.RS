@@ -659,7 +659,8 @@ textarea.forge-ui-control { min-height: 5.5rem; resize: vertical; }
 }
 .forge-ui-page-header-text { display: grid; gap: var(--forge-ui-space-1); min-width: 0; flex: 1 1 16rem; }
 .forge-ui-page-header-description { margin: 0; color: var(--forge-ui-muted); max-width: 44rem; }
-.forge-ui-page-header-actions { display: flex; flex-wrap: wrap; gap: var(--forge-ui-space-2); }
+/* Stays at the inline end when it wraps below the title, so menus that open toward the start fit on screen. */
+.forge-ui-page-header-actions { display: flex; flex-wrap: wrap; gap: var(--forge-ui-space-2); margin-inline-start: auto; }
 
 /* ==========================================================================
    Buttons, cards, badges

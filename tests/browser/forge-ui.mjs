@@ -530,7 +530,12 @@ async function checkGallery(page, target, audit) {
   assert.ok(await options.count() < 10, "typing filters the commands");
   assert.equal(await options.first().textContent(), "Component guide");
   assert.equal(await options.first().getAttribute("aria-selected"), "true");
+  // Arrows move the active option (and aria-activedescendant); Enter runs the active one.
   await page.keyboard.press("ArrowDown");
+  assert.equal(await options.nth(1).getAttribute("aria-selected"), "true", "ArrowDown selects the next option");
+  assert.equal(await search.getAttribute("aria-activedescendant"), await options.nth(1).getAttribute("id"));
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await options.first().getAttribute("aria-selected"), "true", "ArrowUp selects Component guide again");
   await page.keyboard.press("Enter");
   await page.getByRole("heading", { level: 1, name: "Component guide", exact: true }).waitFor();
   assert.ok(page.url().endsWith(target === "single-html" ? "#/guide" : "/guide"));
@@ -551,12 +556,15 @@ async function checkGallery(page, target, audit) {
   await search.waitFor({ state: "hidden" });
   await focusIs(paletteOpener, "the palette's opener after Escape");
   await paletteOpener.click();
+  await search.waitFor();
+  await focusIs(search, "the palette's search field after its button opens it");
   await page.keyboard.type("data grid");
   assert.equal(await options.first().textContent(), "TableStatus and data");
   await page.keyboard.press("Enter");
   await page.locator("#section-status:focus").waitFor();
   assert.ok(page.url().includes("c=table"), page.url());
   await page.keyboard.press("Control+k");
+  await search.waitFor();
   await page.keyboard.type("rust glass");
   await page.keyboard.press("Enter");
   await page.locator('#playground[data-preset="rust-glass"][data-surface="glass"]').waitFor();
@@ -653,7 +661,10 @@ async function checkGlass(page, audit) {
   assert.equal(await opener.getAttribute("aria-expanded"), "true");
   await section.getByRole("group", { name: "Scene settings" }).waitFor();
   await status.getByText("Paused").waitFor();
+  // A raw press off screen would hit nothing and pass vacuously, so put the scene in view first.
+  await canvas.scrollIntoViewIfNeeded();
   const box = await canvas.boundingBox();
+  assert.ok(box.y + 120 >= 0 && box.y + 120 <= page.viewportSize().height, `the blocked press at y=${box.y + 120} is on screen`);
   await page.mouse.click(box.x + 20, box.y + 120);
   assert.equal(await pulses(), 1, "open settings block scene input");
   await page.keyboard.press("Escape");
@@ -663,30 +674,42 @@ async function checkGlass(page, audit) {
 
 async function checkThemeActions(page, target, audit) {
   const toasts = page.getByRole("log", { name: "Gallery notifications" });
-  const fan = page.getByRole("button", { name: "Theme actions" });
-  const action = (name) => page.getByRole("group", { name: "Theme actions" }).getByRole("button", { name });
+  const fan = page.getByRole("button", { name: "Theme actions", exact: true });
+  const group = page.getByRole("group", { name: "Theme actions", exact: true });
+  const action = (name) => group.getByRole("button", { name, exact: true });
+  // The fan animates between phases and ignores its button until a move settles, so wait for each phase.
+  const settled = (phase) => page.locator(`.forge-ui-fan[data-phase="${phase}"]`, { has: fan }).waitFor();
+  const openFan = async () => {
+    await settled("closed");
+    await fan.click();
+    assert.equal(await fan.getAttribute("aria-expanded"), "true");
+    await settled("open");
+    await waitForPanelAnimation(group);
+  };
   assert.equal(await fan.getAttribute("aria-expanded"), "false");
   // Closed actions are visibility:hidden, which role queries skip unless asked to include them.
   const hiddenReset = page.getByRole("group", { name: "Theme actions", includeHidden: true }).getByRole("button", { name: "Reset", includeHidden: true });
   assert.equal(await hiddenReset.evaluate((element) => element.closest("[inert]") !== null && getComputedStyle(element).visibility === "hidden"), true, "hidden actions are inert");
-  await fan.click();
-  assert.equal(await fan.getAttribute("aria-expanded"), "true");
+  await openFan();
   const controls = await fan.getAttribute("aria-controls");
   assert.equal(await page.locator(`[id="${controls}"]`).getAttribute("role"), "group");
-  const size = await action("Compare").boundingBox();
-  assert.ok(size.height >= 44, `touch target ${size.height}px`);
+  for (const name of ["Copy theme", "Compare", "Reset"]) {
+    const size = await action(name).boundingBox();
+    assert.ok(size.height >= 44, `${name} touch target ${size.height}px`);
+    assert.ok(size.x >= 0 && size.x + size.width <= 320, `${name} fits the 320px viewport: ${JSON.stringify(size)}`);
+  }
   if (audit) await assertAxe(page, "Action fan open");
   await page.keyboard.press("Escape");
   assert.equal(await fan.getAttribute("aria-expanded"), "false");
   await focusIs(fan, "the fan's button after Escape");
-  await fan.click();
+  await openFan();
   await page.getByRole("heading", { level: 1 }).click();
   assert.equal(await fan.getAttribute("aria-expanded"), "false", "an outside click closes the fan");
 
   // Rust glass, then Copy theme writes the exact JSX (to the clipboard, or into the fallback dialog).
   await page.getByRole("combobox", { name: "Look" }).selectOption("rust-glass");
   await page.locator('#playground[data-preset="rust-glass"][data-surface="glass"]').waitFor();
-  await fan.click();
+  await openFan();
   await action("Copy theme").dblclick();
   const manual = page.getByRole("dialog", { name: "Copy it yourself" });
   await Promise.race([toasts.getByText("Copied", { exact: true }).waitFor(), manual.waitFor()]);
@@ -694,16 +717,18 @@ async function checkThemeActions(page, target, audit) {
     assert.equal(await manual.getByRole("textbox").inputValue(), '<Theme preset="rust-glass">{children}</Theme>');
     assert.equal(await manual.getByRole("textbox").getAttribute("readonly"), "");
     await page.keyboard.press("Escape");
+    await manual.waitFor({ state: "hidden" });
   } else {
     assert.equal(await toasts.getByText("Copied", { exact: true }).count(), 1, "a double click copies once");
   }
-  await fan.click();
+  await openFan();
   await action("Compare").click();
   const compare = page.getByRole("dialog", { name: "Compare themes" });
   await compare.waitFor();
   assert.equal(await compare.locator(".relay-preview").count(), 2);
   if (audit) await assertAxe(page, "Compare themes");
   await page.keyboard.press("Escape");
+  await compare.waitFor({ state: "hidden" });
 
   // Save writes this file with the theme embedded (single-html only).
   if (target === "single-html") {
@@ -711,7 +736,7 @@ async function checkThemeActions(page, target, audit) {
     const html = await (await import("node:fs/promises")).readFile(await download.path(), "utf8");
     assert.ok(html.includes('"$forge":"doc","v":1') && html.includes('"look":"rust-glass"'), "the saved file embeds the theme");
   }
-  await fan.click();
+  await openFan();
   await action("Reset").click();
   await page.locator('#playground[data-preset="forge"]:not([data-surface])').waitFor();
 }
