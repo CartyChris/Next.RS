@@ -135,6 +135,36 @@ pub fn link(bundle: &Bundle, entry: &str) -> Result<Vec<LinkedChunk>> {
     Ok(order.into_iter().map(|i| slots[i].take().expect("each chunk once")).collect())
 }
 
+/// A module worker's chunks, for the page-side helper that turns them into `blob:` modules:
+/// `[[name, segments], …]`. A chunk's code is cut at its static chunk imports: even segments are
+/// code, odd ones name the imported chunk (whose quoted blob URL goes there). No placeholder text
+/// is left, so the table can sit inside the page's own chunks.
+pub fn worker_table(chunks: &[LinkedChunk]) -> Result<serde_json::Value> {
+    use serde_json::Value;
+    let mut table = Vec::with_capacity(chunks.len());
+    for chunk in chunks {
+        let quoted: Vec<(String, &String)> = chunk
+            .deps
+            .iter()
+            .map(|d| (serde_json::to_string(&format!("{PLACEHOLDER}{d}")).unwrap_or_default(), d))
+            .collect();
+        let (mut segments, mut rest) = (Vec::new(), chunk.code.as_str());
+        while let Some((at, len, dep)) =
+            quoted.iter().filter_map(|(q, d)| rest.find(q.as_str()).map(|at| (at, q.len(), *d))).min_by_key(|x| x.0)
+        {
+            segments.push(Value::from(&rest[..at]));
+            segments.push(Value::from(dep.as_str()));
+            rest = &rest[at + len..];
+        }
+        if rest.contains(PLACEHOLDER) {
+            bail!("single-html: worker chunk {} has an import the loader cannot resolve", chunk.name);
+        }
+        segments.push(Value::from(rest));
+        table.push(Value::from(vec![Value::from(chunk.name.as_str()), Value::from(segments)]));
+    }
+    Ok(Value::from(table))
+}
+
 /// Every static or literal dynamic import in `code` (chunk `file`) that names another chunk.
 fn import_sites(file: &str, code: &str, files: &HashMap<&str, usize>) -> Result<Vec<Site>> {
     let allocator = Allocator::default();
@@ -381,6 +411,42 @@ mod tests {
             ..Default::default()
         };
         assert!(link(&reserved, "client").unwrap_err().to_string().contains("reserves"));
+    }
+
+    #[test]
+    fn worker_table_cuts_code_at_static_chunk_imports() {
+        let bundle = Bundle {
+            chunks: vec![
+                chunk(
+                    "w.a.js",
+                    "import{s}from\"./chunks/s.b.js\";export*from\"./chunks/s.b.js\";await import(\"./chunks/h.c.js\");",
+                    &["chunks/s.b.js"],
+                    true,
+                ),
+                chunk("chunks/s.b.js", "export const s=1;", &[], false),
+                chunk("chunks/h.c.js", "import{s}from\"./s.b.js\";export const h=s;", &["chunks/s.b.js"], false),
+            ],
+            ..Default::default()
+        };
+        let table = worker_table(&link(&bundle, "w").unwrap()).unwrap();
+        assert_eq!(
+            table,
+            serde_json::json!([
+                [
+                    "w.a.js",
+                    [
+                        "import{s}from",
+                        "chunks/s.b.js",
+                        ";export*from",
+                        "chunks/s.b.js",
+                        ";await __forgeImport(\"chunks/h.c.js\");"
+                    ]
+                ],
+                ["chunks/s.b.js", ["export const s=1;"]],
+                ["chunks/h.c.js", ["import{s}from", "chunks/s.b.js", ";export const h=s;"]],
+            ])
+        );
+        assert!(!table.to_string().contains(PLACEHOLDER));
     }
 
     #[test]

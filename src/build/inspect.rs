@@ -28,7 +28,7 @@ pub struct Inspection {
     pub payloads: Vec<PayloadKind>,
     pub duplicates: Vec<Duplicate>,
     pub duplicate_bytes: usize,
-    /// `__forgeWorkerUrl(` call sites: workers bundled into the file.
+    /// `__forgeWorkerUrl(` and `__forgeModuleWorkerUrl(` call sites: workers bundled into the file.
     pub workers: usize,
     pub wasm: Wasm,
     /// Absolute URLs in code, styles and markup (outside `data:` payloads), each with its class.
@@ -392,7 +392,10 @@ pub fn inspect_html_with(html: &str, allow: &[String]) -> Result<Inspection> {
         .map(|(mime, bytes, copies)| Duplicate { mime, bytes, copies })
         .collect();
     duplicates.sort_by_key(|d| std::cmp::Reverse(d.bytes * (d.copies - 1)));
-    let workers = js.iter().map(|(_, code)| code.matches("__forgeWorkerUrl(").count()).sum();
+    let workers = js
+        .iter()
+        .map(|(_, code)| code.matches("__forgeWorkerUrl(").count() + code.matches("__forgeModuleWorkerUrl(").count())
+        .sum();
     Ok(Inspection {
         total_bytes: html.len(),
         sections,

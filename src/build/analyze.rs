@@ -396,6 +396,8 @@ pub struct AssetUrl {
     pub start: usize,
     pub end: usize,
     pub specifier: String,
+    /// The first argument of `new Worker(…, { type: "module" })`.
+    pub module_worker: bool,
 }
 
 /// Find every `new URL("./x" | "../x", import.meta.url)` in a module (workers, wasm, models…).
@@ -406,9 +408,24 @@ pub fn find_asset_urls(file: &str, source: &str) -> Result<Vec<AssetUrl>> {
     if parsed.fatal_error || parsed.diagnostics.has_errors() {
         bail!("{file}: syntax error");
     }
-    struct Finder(Vec<AssetUrl>);
+    struct Finder(Vec<AssetUrl>, Vec<u32>);
     impl<'a> Visit<'a> for Finder {
         fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
+            let is_worker =
+                matches!(it.callee.without_parentheses(), Expression::Identifier(id) if id.name == "Worker");
+            if is_worker
+                && let (Some(Expression::NewExpression(url)), Some(Expression::ObjectExpression(options))) = (
+                    it.arguments.first().and_then(|a| a.as_expression()),
+                    it.arguments.get(1).and_then(|a| a.as_expression()),
+                )
+                && options.properties.iter().any(|p| {
+                    matches!(p, ObjectPropertyKind::ObjectProperty(p)
+                        if p.key.static_name().is_some_and(|k| k == "type")
+                            && matches!(&p.value, Expression::StringLiteral(v) if v.value == "module"))
+                })
+            {
+                self.1.push(url.span.start);
+            }
             let is_url = matches!(it.callee.without_parentheses(), Expression::Identifier(id) if id.name == "URL");
             if is_url && it.arguments.len() == 2 {
                 let spec = match it.arguments[0].as_expression() {
@@ -423,14 +440,16 @@ pub fn find_asset_urls(file: &str, source: &str) -> Result<Vec<AssetUrl>> {
                 if let (Some(spec), true) = (spec, base_is_meta_url)
                     && (spec.starts_with("./") || spec.starts_with("../"))
                 {
-                    self.0.push(AssetUrl { start: it.span.start as usize, end: it.span.end as usize, specifier: spec });
+                    let module_worker = self.1.contains(&it.span.start);
+                    let (start, end) = (it.span.start as usize, it.span.end as usize);
+                    self.0.push(AssetUrl { start, end, specifier: spec, module_worker });
                     return;
                 }
             }
             walk::walk_new_expression(self, it);
         }
     }
-    let mut finder = Finder(Vec::new());
+    let mut finder = Finder(Vec::new(), Vec::new());
     finder.visit_program(&parsed.program);
     Ok(finder.0)
 }
@@ -526,6 +545,16 @@ mod tests {
         let specs: Vec<_> = found.iter().map(|f| f.specifier.as_str()).collect();
         assert_eq!(specs, ["./sim.worker.ts", "../models/net.onnx"]);
         assert_eq!(&src[found[0].start..found[0].end], "new URL('./sim.worker.ts', import.meta.url)");
+        assert_eq!(found.iter().map(|f| f.module_worker).collect::<Vec<_>>(), [true, false]);
+        let kinds =
+            |src: &str| find_asset_urls("a.js", src).unwrap().iter().map(|f| f.module_worker).collect::<Vec<_>>();
+        assert_eq!(kinds("new Worker(new URL('./w.js', import.meta.url))"), [false]);
+        assert_eq!(kinds("new Worker(new URL('./w.js', import.meta.url), { type: 'classic' })"), [false]);
+        assert_eq!(
+            kinds("new Worker(new URL('./w.js', import.meta.url), { \"type\": \"module\", name: 'py' })"),
+            [true]
+        );
+        assert_eq!(kinds("new SharedWorker(new URL('./w.js', import.meta.url), { type: 'module' })"), [false]);
     }
 
     #[test]
