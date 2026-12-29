@@ -14,7 +14,9 @@ use lol_html::{RewriteStrSettings, element, html_content::ContentType, rewrite_s
 use url::Url;
 
 use super::{Packer, inline, js};
-use crate::build::html::{escape_html, escape_inline_script, escape_inline_style, single_file_script};
+use crate::build::html::{
+    chunk_element, chunk_loader, escape_html, escape_inline_script, escape_inline_style, single_file_script,
+};
 
 /// Larger embedded media is left as a link, with a warning.
 const MAX_EMBED: usize = 32 << 20;
@@ -301,6 +303,8 @@ pub async fn pack(p: &Arc<Packer>, html: &str) -> Result<String> {
         }
     }
 
+    // Lazy chunks: inert elements in the head (where the loader looks for them).
+    let mut head = String::new();
     if let Some(i) = first_module {
         let bundled = p.bundle_modules(modules, import_map, &base).await?;
         let mut html = String::new();
@@ -310,13 +314,29 @@ pub async fn pack(p: &Arc<Packer>, html: &str) -> Result<String> {
             html.push_str(&style);
             inflates = packed;
         }
-        let (script, compressed) = single_file_script(&bundled.js, p.options.compress, None);
-        html.push_str(&script);
-        p.note(format!(
-            "bundled the page's module scripts: {} kB{}",
-            bundled.js.len() / 1024,
-            if compressed { ", compressed" } else { "" }
-        ));
+        if bundled.chunks.is_empty() {
+            let (script, compressed) = single_file_script(&bundled.js, p.options.compress, None);
+            html.push_str(&script);
+            p.note(format!(
+                "bundled the page's module scripts: {} kB{}",
+                bundled.js.len() / 1024,
+                if compressed { ", compressed" } else { "" }
+            ));
+        } else {
+            let mut hashes = Vec::with_capacity(bundled.chunks.len());
+            for chunk in &bundled.chunks {
+                let (element, hash) = chunk_element(chunk, p.options.compress)?;
+                head.push_str(&element);
+                hashes.push(hash);
+            }
+            html.push_str(&chunk_loader(&bundled.chunks, &hashes));
+            let lazy = bundled.chunks.iter().filter(|c| c.kind == crate::build::chunks::ChunkKind::Lazy).count();
+            p.note(format!(
+                "bundled the page's module scripts: {} kB in {} chunks, {lazy} loaded on first import()",
+                bundled.chunks.iter().map(|c| c.code.len()).sum::<usize>() / 1024,
+                bundled.chunks.len()
+            ));
+        }
         outs.insert(i, Out { edits: vec![Edit::Replace(html)], tail: None, inflates });
     }
 
@@ -343,7 +363,7 @@ pub async fn pack(p: &Arc<Packer>, html: &str) -> Result<String> {
             tail.push_str(t);
         }
     }
-    rewrite(html, &els, outs, &tail)
+    rewrite(html, &els, outs, &head, &tail)
 }
 
 enum Job {
@@ -508,11 +528,13 @@ const CHARSET: &str = r#"<meta charset="utf-8"><meta name="generator" content="f
 /// Marks files `forge pack` wrote (and may overwrite).
 pub const GENERATOR: &str = r#"<meta name="generator" content="forge pack">"#;
 
-fn rewrite(html: &str, _els: &[El], outs: HashMap<usize, Out>, tail: &str) -> Result<String> {
+/// Applies `outs`; `head` goes right after the charset declaration, `tail` at the end of `<body>`.
+fn rewrite(html: &str, _els: &[El], outs: HashMap<usize, Out>, head: &str, tail: &str) -> Result<String> {
     let index = RefCell::new(0usize);
     let outs = RefCell::new(outs);
     let tail_done = RefCell::new(tail.is_empty());
     let charset_done = RefCell::new(false);
+    let first = format!("{CHARSET}{head}");
     let out = rewrite_str(
         html,
         RewriteStrSettings::new().append_element_content_handler(element!("*", |el| {
@@ -522,7 +544,7 @@ fn rewrite(html: &str, _els: &[El], outs: HashMap<usize, Out>, tail: &str) -> Re
                 *n - 1
             };
             if !*charset_done.borrow() && matches!(el.tag_name().to_ascii_lowercase().as_str(), "html" | "head") {
-                el.prepend(CHARSET, ContentType::Html);
+                el.prepend(&first, ContentType::Html);
                 *charset_done.borrow_mut() = true;
             }
             if el.tag_name().eq_ignore_ascii_case("body") && !*tail_done.borrow() {
@@ -557,7 +579,7 @@ fn rewrite(html: &str, _els: &[El], outs: HashMap<usize, Out>, tail: &str) -> Re
         } else {
             0
         };
-        out.insert_str(at, CHARSET);
+        out.insert_str(at, &first);
     }
     Ok(out)
 }
@@ -619,14 +641,14 @@ mod tests {
                 ..Default::default()
             },
         );
-        let out = rewrite(html, &els, outs, "<script>tail()</script>").unwrap();
+        let out = rewrite(html, &els, outs, "", "<script>tail()</script>").unwrap();
         assert_eq!(
             out,
             r#"<html><meta charset="utf-8"><meta name="generator" content="forge pack"><head><style>b{}</style></head><body><img src="data:x"><p>keep</p><script>tail()</script></body></html>"#
         );
-        let bare = rewrite("<!doctype html><p>x</p>", &[], HashMap::new(), "").unwrap();
+        let bare = rewrite("<!doctype html><p>x</p>", &[], HashMap::new(), "", "").unwrap();
         assert_eq!(bare, format!("<!doctype html>{CHARSET}<p>x</p>"));
-        let head_only = rewrite("<head><title>t</title></head>", &[], HashMap::new(), "").unwrap();
+        let head_only = rewrite("<head><title>t</title></head>", &[], HashMap::new(), "", "").unwrap();
         assert_eq!(head_only, format!("<head>{CHARSET}<title>t</title></head>"));
     }
 
