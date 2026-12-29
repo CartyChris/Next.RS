@@ -302,12 +302,40 @@ async function smokeHarness(ctx, page) {
   await step(ctx, "Cancel stops routing", async () => {
     const long = Array.from({ length: 1500 }, (_, i) => `Paragraph ${i}: summarize the meeting notes and schedule a follow-up with the team about item ${i}.`);
     await chooseFile(page, "long.md", doc(long));
+    // The worker routes 1500 snippets in well under a second, so Cancel used to race the end of the
+    // run. Hold the run open on the page side: let the first 5 results through and keep the rest
+    // (and "done") until after Cancel, then deliver them to prove stale messages change nothing.
+    await page.evaluate(() => {
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (message, ...rest) {
+        if (message?.type === "route" && !window.__releaseRoute) {
+          const deliver = this.onmessage, held = [];
+          let passed = 0;
+          this.onmessage = (event) => {
+            const type = event.data?.type;
+            if (type === "result" && passed < 5) { passed += 1; deliver.call(this, event); }
+            else if (type === "result" || type === "done") held.push(event);
+            else deliver.call(this, event);
+          };
+          window.__heldRoute = held;
+          window.__releaseRoute = () => { Worker.prototype.postMessage = post; held.forEach((event) => deliver.call(this, event)); return held.length; };
+        }
+        return post.call(this, message, ...rest);
+      };
+    });
+    const routed = () => page.getByText("Routed", { exact: true }).locator("..").textContent();
     await page.getByRole("button", { name: "Route", exact: true }).click();
-    const cancel = page.getByRole("button", { name: "Cancel", exact: true });
-    try { await cancel.waitFor({ timeout: 5_000 }); } catch { return "routing finished before Cancel appeared"; }
-    await cancel.click();
+    await page.waitForFunction(() => [...document.querySelectorAll(".forge-ui-stat")].some((e) => e.textContent === "Routed5/1500"), null, { timeout: BOOT_MS });
+    // A held result means the worker is still sending this run when Cancel is pressed.
+    await page.waitForFunction(() => window.__heldRoute.length > 0, null, { timeout: BOOT_MS });
+    assert.equal(await status.textContent(), "running");
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await page.waitForFunction(() => document.querySelector('[data-testid="status"]')?.textContent === "cancelled", null, { timeout: 15_000 });
-    assert.equal(await status.textContent(), "cancelled");
+    await page.evaluate(() => window.__releaseRoute());
+    // Two frames: long enough for the per-frame result flush to run on anything delivered.
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    assert.equal(await status.textContent(), "cancelled", "late results do not revive a cancelled run");
+    assert.equal(await routed(), "Routed5/1500", "no result after Cancel is shown");
   });
 }
 

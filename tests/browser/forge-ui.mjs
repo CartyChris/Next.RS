@@ -666,7 +666,9 @@ async function checkThemeActions(page, target, audit) {
   const fan = page.getByRole("button", { name: "Theme actions" });
   const action = (name) => page.getByRole("group", { name: "Theme actions" }).getByRole("button", { name });
   assert.equal(await fan.getAttribute("aria-expanded"), "false");
-  assert.equal(await action("Reset").evaluate((element) => element.closest("[inert]") !== null), true, "hidden actions are inert");
+  // Closed actions are visibility:hidden, which role queries skip unless asked to include them.
+  const hiddenReset = page.getByRole("group", { name: "Theme actions", includeHidden: true }).getByRole("button", { name: "Reset", includeHidden: true });
+  assert.equal(await hiddenReset.evaluate((element) => element.closest("[inert]") !== null && getComputedStyle(element).visibility === "hidden"), true, "hidden actions are inert");
   await fan.click();
   assert.equal(await fan.getAttribute("aria-expanded"), "true");
   const controls = await fan.getAttribute("aria-controls");
