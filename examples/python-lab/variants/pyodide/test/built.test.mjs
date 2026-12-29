@@ -1,12 +1,12 @@
 // Checks the offline single-html build of the CPython (Pyodide) profile (run `npm run build` first;
-// skipped without it): CSP and `forge inspect`, the embedded payloads, then boots the bundled module
-// worker in a Node vm sandbox from the bytes in the file and runs Python through the page protocol.
-// Needs `node --experimental-vm-modules` (npm test passes it).
+// skipped without it): CSP and `forge inspect`, the embedded payloads, then boots the bundled worker
+// in a Node vm sandbox from the bytes in the file and runs Python through the page protocol.
 //
-// Built code, unchanged: the page's own module-worker helper (it makes the worker's blob modules)
-// and every worker module. Simulated, labelled: Blob URLs (the page's become ids the worker may
-// import; any the worker makes are recorded and must be none), the worker scope (self is a
-// WorkerGlobalScope; importScripts throws, as in a module worker) and the offline CSP: the worker's
+// Built code, unchanged: the page's own worker helper (it makes the worker's blob URL) and the
+// worker script (the module build of py.worker.ts that Forge runs as a classic worker, since
+// Chromium and WebKit refuse module workers from blob: on file:// pages). Simulated, labelled:
+// Blob URLs (the page's become ids; any the worker makes are recorded and must be none), the
+// worker scope (self is a WorkerGlobalScope; nothing can be imported) and the offline CSP: the worker's
 // realm refuses code from strings (eval, new Function) but allows WebAssembly, like
 // script-src 'wasm-unsafe-eval' without 'unsafe-eval'; fetch serves data: URLs only and records
 // anything else as a network attempt.
@@ -19,7 +19,7 @@ import { inflateRawSync } from "node:zlib";
 import vm from "node:vm";
 
 const htmlUrl = new URL("../dist/index.html", import.meta.url);
-const skip = !existsSync(htmlUrl) ? "dist/index.html not built (npm run build)" : !vm.SourceTextModule ? "needs node --experimental-vm-modules" : false;
+const skip = !existsSync(htmlUrl) ? "dist/index.html not built (npm run build)" : false;
 const pkg = (p) => readFileSync(new URL(`../../../node_modules/pyodide/${p}`, import.meta.url));
 
 function pageScript(html) {
@@ -60,11 +60,12 @@ const built = () => {
   if (cache) return cache;
   const html = readFileSync(htmlUrl, "utf8");
   const js = pageScript(html);
-  const helperAt = js.indexOf("__forgeModuleWorkerUrl??=");
-  const helper = helperAt < 0 ? null : js.slice(helperAt + "__forgeModuleWorkerUrl??=".length, closing(js, helperAt + "__forgeModuleWorkerUrl??=".length) + 1) + "()";
+  const helperAt = js.indexOf("__forgeWorkerUrl??=");
+  // Called with no Worker: only the code -> blob URL function is needed here.
+  const helper = helperAt < 0 ? null : js.slice(helperAt + "__forgeWorkerUrl??=".length, closing(js, helperAt + "__forgeWorkerUrl??=".length) + 1) + "()";
   const calls = [];
-  for (let at = js.indexOf("__forgeModuleWorkerUrl("); at >= 0; at = js.indexOf("__forgeModuleWorkerUrl(", at + 1)) {
-    const open = at + "__forgeModuleWorkerUrl".length;
+  for (let at = js.indexOf("__forgeWorkerUrl("); at >= 0; at = js.indexOf("__forgeWorkerUrl(", at + 1)) {
+    const open = at + "__forgeWorkerUrl".length;
     calls.push(js.slice(open + 1, closing(js, open)));
   }
   return (cache = { html, js, helper, calls });
@@ -76,14 +77,15 @@ function forgeBin() {
   return existsSync(repo) ? repo.pathname : "forge";
 }
 
-test("offline build: strict CSP (no 'unsafe-eval'), one module worker, Pyodide badge text", { skip }, () => {
+test("offline build: strict CSP (no 'unsafe-eval'), one worker from a module build, Pyodide badge text", { skip }, () => {
   const { html, js, helper, calls } = built();
   const csp = html.match(/<meta http-equiv="Content-Security-Policy" content="([^"]*)"/)?.[1] ?? "";
   assert.match(csp, /^default-src 'none'; script-src 'sha256-[^']+' blob: 'wasm-unsafe-eval'; worker-src blob:;/);
   assert.equal(csp.includes("'unsafe-eval'"), false);
-  assert.ok(helper, "the page carries Forge's module-worker helper");
-  assert.equal(calls.length, 1, "one module worker");
-  assert.equal(js.includes("__forgeWorkerUrl("), false, "no classic Blob worker");
+  assert.ok(helper, "the page carries Forge's worker helper");
+  assert.equal(calls.length, 1, "one worker");
+  assert.equal(js.includes("__forgeModuleWorkerUrl"), false, "no blob: module worker");
+  assert.ok(String(vm.runInNewContext(calls[0])).startsWith('(async()=>{"use strict";globalThis.importScripts='), "its module body runs in Forge's classic host");
   assert.ok(js.includes("Starting CPython (Pyodide)"));
 });
 
@@ -104,18 +106,18 @@ test("offline build: forge inspect says self-contained-offline, no runtime URLs"
   assert.equal(report.duplicateBytes, 0);
 });
 
-/** The page side: the build's helper turns the worker's chunk table into blob module ids. */
+/** The page side: the build's helper turns the worker's code into a blob id. */
 function pageBlobs(helper, call) {
   const texts = new Map();
   class Blob { constructor(parts, options = {}) { this.text = parts.join(""); this.type = options.type ?? ""; } }
   const URLx = { createObjectURL: (blob) => { const id = `blob:null/page-${texts.size + 1}`; texts.set(id, blob.text); return id; } };
   const page = vm.createContext({ Blob, URL: URLx, Map, JSON, Error });
-  vm.runInContext(`globalThis.__forgeModuleWorkerUrl=${helper}`, page);
-  const url = vm.runInContext(`__forgeModuleWorkerUrl(${call})`, page);
+  vm.runInContext(`globalThis.__forgeWorkerUrl=${helper}`, page);
+  const url = vm.runInContext(`__forgeWorkerUrl(${call})`, page);
   return { url, texts };
 }
 
-/** A module worker started from `url`, its realm without code generation from strings. */
+/** A classic worker started from `url`, its realm without code generation from strings. */
 async function startWorker(url, texts) {
   const out = [];
   const listeners = [];
@@ -131,31 +133,16 @@ async function startWorker(url, texts) {
     navigator: { hardwareConcurrency: 4, userAgent: "sandbox" }, location: { href: url },
     postMessage: (m) => out.push(structuredClone(m)),
     addEventListener: (type, f) => { if (type === "message") listeners.push(f); },
-    importScripts: () => { throw new TypeError("Module scripts don't support importScripts()."); },
+    importScripts: () => { throw new TypeError("test sandbox: nothing can be imported"); },
     fetch: (u, init) => {
       if (!String(u).startsWith("data:")) { network.push(String(u).slice(0, 80)); return Promise.reject(new TypeError("network is off in this sandbox")); }
       return fetch(u, init);
     },
   });
   vm.runInContext("globalThis.self = globalThis; globalThis.WorkerGlobalScope = class WorkerGlobalScope { static [Symbol.hasInstance](v) { return v === globalThis; } };", context);
-  const modules = new Map();
-  const load = (spec) => {
-    let m = modules.get(spec);
-    if (!m) {
-      const text = texts.get(spec);
-      if (text === undefined) throw new Error(`the worker imports only blob URLs its page made, not ${spec.slice(0, 60)}`);
-      m = new vm.SourceTextModule(text, { context, identifier: spec, importModuleDynamically: (s) => run(s) });
-      modules.set(spec, m);
-    }
-    return m;
-  };
-  const run = async (spec) => {
-    const m = load(spec);
-    if (m.status === "unlinked") await m.link(load);
-    if (m.status === "linked") await m.evaluate();
-    return m;
-  };
-  const evaluated = run(url);
+  const text = texts.get(url);
+  if (text === undefined) throw new Error(`the page made no blob ${url}`);
+  new vm.Script(text, { filename: url }).runInContext(context);
   const until = async (pred, ms = 120_000) => {
     for (const end = Date.now() + ms; Date.now() < end;) {
       const m = out.find(pred);
@@ -165,7 +152,7 @@ async function startWorker(url, texts) {
     throw new Error(`timed out: ${JSON.stringify(out).slice(0, 500)}`);
   };
   const send = (data) => { for (const f of listeners) f({ data }); };
-  return { context, out, workerBlobs, network, evaluated, until, send };
+  return { context, out, workerBlobs, network, until, send };
 }
 
 test("offline build: the bundled module worker boots CPython from the embedded bytes and runs Python", { skip, timeout: 180_000 }, async (t) => {
@@ -183,8 +170,7 @@ test("offline build: the bundled module worker boots CPython from the embedded b
   assert.match(ready.interpreter, /^CPython 3\.14\.\d+ \(Pyodide 314\.0\.8, WASM, in this page\)$/);
   assert.equal(ready.wasmBytes, pkg("pyodide.asm.wasm").length);
   assert.equal(ready.wasmSha256, createHash("sha256").update(pkg("pyodide.asm.wasm")).digest("hex"));
-  await w.evaluated; // the worker's top-level await has settled
-  t.diagnostic(`cold boot in Node: ${ready.bootMs.toFixed(0)} ms in the worker, ${coldMs.toFixed(0)} ms from module evaluation to ready; ${texts.size} page blob(s)`);
+  t.diagnostic(`cold boot in Node: ${ready.bootMs.toFixed(0)} ms in the worker, ${coldMs.toFixed(0)} ms from script start to ready; ${texts.size} page blob(s)`);
 
   const run = async (id, code) => {
     w.send({ type: "run", id, code, files: [], timeoutMs: 30_000, maxOutputBytes: 4096 });

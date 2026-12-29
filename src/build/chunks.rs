@@ -135,34 +135,36 @@ pub fn link(bundle: &Bundle, entry: &str) -> Result<Vec<LinkedChunk>> {
     Ok(order.into_iter().map(|i| slots[i].take().expect("each chunk once")).collect())
 }
 
-/// A module worker's chunks, for the page-side helper that turns them into `blob:` modules:
-/// `[[name, segments], …]`. A chunk's code is cut at its static chunk imports: even segments are
-/// code, odd ones name the imported chunk (whose quoted blob URL goes there). No placeholder text
-/// is left, so the table can sit inside the page's own chunks.
-pub fn worker_table(chunks: &[LinkedChunk]) -> Result<serde_json::Value> {
-    use serde_json::Value;
-    let mut table = Vec::with_capacity(chunks.len());
-    for chunk in chunks {
-        let quoted: Vec<(String, &String)> = chunk
-            .deps
-            .iter()
-            .map(|d| (serde_json::to_string(&format!("{PLACEHOLDER}{d}")).unwrap_or_default(), d))
-            .collect();
-        let (mut segments, mut rest) = (Vec::new(), chunk.code.as_str());
-        while let Some((at, len, dep)) =
-            quoted.iter().filter_map(|(q, d)| rest.find(q.as_str()).map(|at| (at, q.len(), *d))).min_by_key(|x| x.0)
-        {
-            segments.push(Value::from(&rest[..at]));
-            segments.push(Value::from(dep.as_str()));
-            rest = &rest[at + len..];
-        }
-        if rest.contains(PLACEHOLDER) {
-            bail!("single-html: worker chunk {} has an import the loader cannot resolve", chunk.name);
-        }
-        segments.push(Value::from(rest));
-        table.push(Value::from(vec![Value::from(chunk.name.as_str()), Value::from(segments)]));
+/// A module worker's code (one ES module, `import()`s inlined) as a classic worker script, since
+/// Chromium and WebKit refuse module workers from `blob:` URLs on `file://` pages (CI run on
+/// 1b08b0b). The module body runs in an async function: top-level `await` keeps its meaning,
+/// `importScripts` throws as in a module worker, and a rejection is reported as an uncaught error.
+/// Export lists are dropped; anything else a classic script cannot hold (`import`, `import.meta`)
+/// is an error.
+pub fn classic_host(code: &str) -> Result<String> {
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, code, SourceType::mjs()).parse();
+    if parsed.fatal_error || parsed.diagnostics.has_errors() {
+        let why = parsed.diagnostics.errors().next().map(|e| e.message.to_string()).unwrap_or_default();
+        bail!("cannot parse the worker's module: {why}");
     }
-    Ok(Value::from(table))
+    let mut body = code.to_string();
+    for stmt in parsed.program.body.iter().rev() {
+        if let Statement::ExportNamedDeclaration(decl) = stmt {
+            body.replace_range(decl.span.start as usize..decl.span.end as usize, "");
+        }
+    }
+    let script = format!(
+        "(async()=>{{\"use strict\";globalThis.importScripts=()=>{{throw new TypeError(\"Module scripts don't support importScripts().\")}};\n{body}\n}})().catch((e)=>setTimeout(()=>{{throw e}}));"
+    );
+    let parsed = Parser::new(&allocator, &script, SourceType::script()).parse();
+    if parsed.fatal_error || parsed.diagnostics.has_errors() {
+        let why = parsed.diagnostics.errors().next().map(|e| e.message.to_string()).unwrap_or_default();
+        bail!(
+            "needs a module worker, which Chromium and WebKit refuse from blob: on file:// pages, and its code cannot run as a classic worker: {why}"
+        );
+    }
+    Ok(script)
 }
 
 /// Every static or literal dynamic import in `code` (chunk `file`) that names another chunk.
@@ -414,39 +416,18 @@ mod tests {
     }
 
     #[test]
-    fn worker_table_cuts_code_at_static_chunk_imports() {
-        let bundle = Bundle {
-            chunks: vec![
-                chunk(
-                    "w.a.js",
-                    "import{s}from\"./chunks/s.b.js\";export*from\"./chunks/s.b.js\";await import(\"./chunks/h.c.js\");",
-                    &["chunks/s.b.js"],
-                    true,
-                ),
-                chunk("chunks/s.b.js", "export const s=1;", &[], false),
-                chunk("chunks/h.c.js", "import{s}from\"./s.b.js\";export const h=s;", &["chunks/s.b.js"], false),
-            ],
-            ..Default::default()
-        };
-        let table = worker_table(&link(&bundle, "w").unwrap()).unwrap();
+    fn classic_host_wraps_a_module_body_in_an_async_function() {
+        let script =
+            classic_host("const a=await Promise.resolve(1);self.onmessage=()=>postMessage(a);export{a,a as b};")
+                .unwrap();
         assert_eq!(
-            table,
-            serde_json::json!([
-                [
-                    "w.a.js",
-                    [
-                        "import{s}from",
-                        "chunks/s.b.js",
-                        ";export*from",
-                        "chunks/s.b.js",
-                        ";await __forgeImport(\"chunks/h.c.js\");"
-                    ]
-                ],
-                ["chunks/s.b.js", ["export const s=1;"]],
-                ["chunks/h.c.js", ["import{s}from", "chunks/s.b.js", ";export const h=s;"]],
-            ])
+            script,
+            "(async()=>{\"use strict\";globalThis.importScripts=()=>{throw new TypeError(\"Module scripts don't support importScripts().\")};\nconst a=await Promise.resolve(1);self.onmessage=()=>postMessage(a);\n})().catch((e)=>setTimeout(()=>{throw e}));"
         );
-        assert!(!table.to_string().contains(PLACEHOLDER));
+        for module_only in ["import \"./x.js\";", "const u=import.meta.url;", "export * from \"./x.js\";"] {
+            let err = classic_host(module_only).unwrap_err().to_string();
+            assert!(err.contains("cannot run as a classic worker"), "{module_only}: {err}");
+        }
     }
 
     #[test]

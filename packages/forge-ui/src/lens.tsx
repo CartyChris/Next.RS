@@ -16,6 +16,8 @@ interface Geometry {
   track: Box;
   spans: Span[];
   rtl: boolean;
+  /** The options sit in more than one row. */
+  wrapped: boolean;
 }
 
 /**
@@ -31,6 +33,7 @@ export function useLens<T extends HTMLElement>({ selector, disabled, selected, o
   const state = useRef<LensState>(view);
   const geometry = useRef<Geometry | null>(null);
   const pointerX = useRef(0);
+  const pointerY = useRef(0);
   const frame = useRef(0);
   const suppressClick = useRef(false);
   const latest = useRef({ disabled, onCommit });
@@ -44,17 +47,20 @@ export function useLens<T extends HTMLElement>({ selector, disabled, selected, o
     return next.state;
   };
 
-  const moveLens = (offset: number, size: number) => {
+  const moveLens = (offset: number, span: Span) => {
     const g = geometry.current;
     const el = lens.current;
     if (!g || !el) return;
-    el.style.inlineSize = `${size}px`;
+    el.style.inlineSize = `${span.size}px`;
     el.style.transform = `translateX(${g.rtl ? -offset : offset}px)`;
+    // A wrapped track: the lens covers the option's row only (otherwise the stylesheet places it).
+    el.style.insetBlock = g.wrapped && span.top !== undefined ? `${span.top}px auto` : "";
+    el.style.blockSize = g.wrapped && span.height !== undefined ? `${span.height}px` : "";
   };
 
   const restOn = (index: number) => {
     const span = geometry.current?.spans[index];
-    if (span) moveLens(span.start, span.size);
+    if (span) moveLens(span.start, span);
   };
 
   const place = () => {
@@ -62,10 +68,10 @@ export function useLens<T extends HTMLElement>({ selector, disabled, selected, o
     const g = geometry.current;
     if (!g || state.current.phase !== "dragging") return;
     const at = pointerInline(pointerX.current, g.track, g.rtl);
-    const preview = nearestEnabled(g.spans, latest.current.disabled, at);
+    const preview = nearestEnabled(g.spans, latest.current.disabled, at, pointerY.current - (g.track.top ?? 0));
     if (preview >= 0 && preview !== state.current.preview) send({ type: "move", preview });
     const span = g.spans[state.current.phase === "dragging" ? state.current.preview : preview];
-    if (span) moveLens(lensOffset(at, span.size, g.track.width), span.size);
+    if (span) moveLens(lensOffset(at, span.size, g.track.width), span);
   };
 
   const cancel = () => {
@@ -104,10 +110,12 @@ export function useLens<T extends HTMLElement>({ selector, disabled, selected, o
       const box = el.getBoundingClientRect();
       const rtl = getComputedStyle(el).direction === "rtl";
       const items = Array.from(el.querySelectorAll<HTMLElement>(selector));
-      geometry.current = { track: box, rtl, spans: items.map((item) => toInline(item.getBoundingClientRect(), box, rtl)) };
+      const spans = items.map((item) => toInline(item.getBoundingClientRect(), box, rtl));
+      geometry.current = { track: box, rtl, spans, wrapped: new Set(spans.map((s) => Math.round(s.top ?? 0))).size > 1 };
       pointerX.current = event.clientX;
+      pointerY.current = event.clientY;
       const origin = selected();
-      const preview = nearestEnabled(geometry.current.spans, latest.current.disabled, pointerInline(event.clientX, box, rtl));
+      const preview = nearestEnabled(spans, latest.current.disabled, pointerInline(event.clientX, box, rtl), event.clientY - box.top);
       if (send({ type: "down", origin, preview }).phase !== "dragging") return;
       restOn(origin >= 0 ? origin : preview);
       el.setPointerCapture?.(event.pointerId);
@@ -116,12 +124,14 @@ export function useLens<T extends HTMLElement>({ selector, disabled, selected, o
     onPointerMove(event: PointerEvent<T>) {
       if (state.current.phase !== "dragging" || !event.isPrimary) return;
       pointerX.current = event.clientX;
+      pointerY.current = event.clientY;
       if (!frame.current) frame.current = requestAnimationFrame(place);
     },
     onPointerUp(event: PointerEvent<T>) {
       if (state.current.phase !== "dragging" || !event.isPrimary) return;
       cancelAnimationFrame(frame.current);
       pointerX.current = event.clientX;
+      pointerY.current = event.clientY;
       place();
       const current = state.current;
       const target = current.phase === "dragging" ? current.preview : -1;

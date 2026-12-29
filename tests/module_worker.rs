@@ -1,6 +1,7 @@
 //! Module workers in one HTML file: `new Worker(new URL(...), { type: "module" })` whose code
-//! needs a module (top-level await) runs as a module worker from a
-//! `blob:` URL, with its lazy chunks. Proven in Node with test doubles (no browser here).
+//! needs a module (top-level await) is bundled as one module and runs as a classic `blob:` worker
+//! (Chromium and WebKit refuse module workers from `blob:` on `file://` pages), its `import()`s
+//! inlined and still lazy. Proven in Node with test doubles (no browser here).
 
 mod common;
 
@@ -127,15 +128,6 @@ fn with_chunk(html: &str, name: &str, code: &str, packed: bool) -> String {
     format!("{}{element}{}", &html[..start], &html[end..])
 }
 
-/// The worker's chunk names, as its table in the page chunk lists them: (entry, heavy).
-fn worker_chunk_names(start_code: &str) -> (String, String) {
-    let at = start_code.find("__forgeModuleWorkerUrl(").expect("module worker call") + "__forgeModuleWorkerUrl(".len();
-    let entry: String = start_code[at + 1..].chars().take_while(|c| *c != '`' && *c != '"').collect();
-    let h = start_code.find("chunks/heavy.").expect("heavy chunk in the worker table");
-    let heavy: String = start_code[h..].chars().take_while(|c| *c != '`' && *c != '"').collect();
-    (entry, heavy)
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn first_human_test_module_worker_in_one_offline_file() {
     let root = app("\"auto\"");
@@ -151,13 +143,14 @@ async fn first_human_test_module_worker_in_one_offline_file() {
     assert!(csp.contains("script-src 'sha256-") && csp.contains(" blob: 'wasm-unsafe-eval'"), "{csp}");
     assert!(csp.contains("worker-src blob:"), "{csp}");
 
-    // The worker travels inside the page chunk that starts it, as its own chunks (no classic bundle).
+    // The worker travels inside the page chunk that starts it, as one script with its import() inlined.
     let start = chunk_code(&html, "chunks/py-start.");
-    let (entry, heavy) = worker_chunk_names(&start);
-    assert!(entry.starts_with("py_worker.") && entry.ends_with(".js"), "{entry}");
+    assert_eq!(start.matches("__forgeWorkerUrl(").count(), 1, "{start}");
+    assert!(start.contains("HEAVY_MARKER"), "the worker's lazy part is in the hashed page chunk");
     let js = all_js(&html);
-    assert!(!js.contains("__forgeWorkerUrl("), "not a classic worker");
-    assert_eq!(js.matches("HEAVY_MARKER").count(), 1, "the worker's lazy chunk is embedded once");
+    assert!(!js.contains("__forgeModuleWorkerUrl("), "no blob: module worker");
+    assert!(!inspection.chunks.iter().any(|c| c.name.contains("heavy")), "{:?}", inspection.chunks);
+    assert_eq!(js.matches("HEAVY_MARKER").count(), 1, "the worker's lazy part is embedded once");
     // shared.js is bundled once per realm: in the page's chunks and in the worker's.
     assert_eq!(js.matches("SHARED_MARKER").count(), 2);
 
@@ -179,12 +172,10 @@ async fn first_human_test_module_worker_in_one_offline_file() {
     );
     let worker = &run["workers"][0];
     assert_eq!(run["workers"].as_array().unwrap().len(), 1, "{run}");
-    assert_eq!(worker["type"], "module", "{run}");
+    assert_eq!(worker["type"], "classic", "the page's helper starts it classic: {run}");
     assert_eq!(worker["fromBlob"], true, "started from a URL the page made with URL.createObjectURL: {run}");
     assert_eq!(worker["error"], Value::Null, "{run}");
-    // Root, boot, entry, then the heavy chunk on import().
-    assert_eq!(worker["modules"], 4, "{run}");
-    assert!(heavy.starts_with("chunks/heavy."));
+    assert_eq!(worker["imports"], 0, "the worker loads no other script: {run}");
     std::fs::remove_dir_all(root).ok();
 }
 
@@ -196,12 +187,9 @@ async fn tampered_worker_chunks_are_refused() {
         let html = read(&root, "dist/index.html");
         let start = chunk_name(&html, "chunks/py-start.");
         let code = chunk_code(&html, "chunks/py-start.");
-        let (entry, heavy) = worker_chunk_names(&code);
-        let swapped = code.replace(&entry, "\u{1}").replace(&heavy, &entry).replace('\u{1}', &heavy);
-        assert_ne!(swapped, code);
         let edits = [
             ("worker code changed", code.replacen("HEAVY_MARKER:", "FORGED=1;", 1)),
-            ("worker chunk names swapped", swapped),
+            ("worker boot changed", code.replacen("booted", "FORGED", 1)),
         ];
         let path = root.join("dist/tampered.html");
         for (what, changed) in edits {
@@ -212,10 +200,10 @@ async fn tampered_worker_chunks_are_refused() {
             assert_eq!(bad["workers"], Value::Null, "no worker starts ({compress} {what}): {bad}");
             assert_eq!(bad["steps"][0]["forged"], Value::Null, "{bad}");
         }
-        // An element named like a worker chunk, in the head: worker chunks are never read from the DOM.
+        // An element named like a lazy chunk of the worker, in the head: the worker reads nothing from the DOM.
         let at = html.find("</head>").unwrap();
         let forged = format!(
-            r#"{}<script type="application/x-forge-chunk" data-name="{heavy}" data-kind="lazy">globalThis.FORGED="heavy";export function run(){{return -1}}</script>{}"#,
+            r#"{}<script type="application/x-forge-chunk" data-name="chunks/heavy.js" data-kind="lazy">globalThis.FORGED="heavy";export function run(){{return -1}}</script>{}"#,
             &html[..at],
             &html[at..]
         );
@@ -238,7 +226,7 @@ async fn a_bogus_chunk_table_posted_to_the_worker_runs_nothing() {
     assert_eq!(step["run"]["heavyAfter"], 1, "{run}");
     assert_eq!(run["workers"][0]["forged"], Value::Null, "{run}");
     assert_eq!(step["forged"], Value::Null, "{run}");
-    assert_eq!(run["workers"][0]["modules"], 4, "no module beyond the worker's own: {run}");
+    assert_eq!(run["workers"][0]["imports"], 0, "nothing loaded beyond the worker's own code: {run}");
     std::fs::remove_dir_all(root).ok();
 }
 

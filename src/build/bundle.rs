@@ -541,27 +541,18 @@ impl ForgePlugin {
             };
             let name = relative(Path::new(&self.root), &target.to_string_lossy());
             let built = Box::pin(bundle(nested.clone())).await;
-            // Single file: a `{ type: "module" }` worker whose code cannot be classic (top-level await)
-            // is a module worker; every other worker stays classic, its `import()`s inlined.
+            // Single file: a `{ type: "module" }` worker whose code cannot be an IIFE (top-level await)
+            // is bundled as one ES module (its `import()`s inlined, as in every classic worker) and
+            // run as a classic worker (chunks::classic_host).
             let module = self.inline_assets
                 && module_worker
                 && matches!(&built, Err(e) if e.to_string().contains("top-level await"));
-            if module {
-                let built = Box::pin(bundle(BundleSpec { split: true, classic: false, ..nested }))
-                    .await
-                    .map_err(|e| anyhow!("worker {name}: {e}"))?;
-                let linked = super::chunks::link(&built, &stem).map_err(|e| anyhow!("worker {name}: {e}"))?;
-                let table = super::chunks::worker_table(&linked)?;
-                self.state.lock().unwrap().assets.extend(built.files);
-                let expr = format!(
-                    "new URL(globalThis.__forgeModuleWorkerUrl({}, {table}))",
-                    serde_json::to_string(&linked[0].name)?
-                );
-                self.state.lock().unwrap().urls.insert(key, expr.clone());
-                return Ok(expr);
-            }
+            let built = if module { Box::pin(bundle(BundleSpec { classic: false, ..nested })).await } else { built };
             let built = built.map_err(|e| anyhow!("worker {name}: {e}"))?;
-            let code = built.entry(&stem).map(|c| c.code.clone()).unwrap_or_default();
+            let mut code = built.entry(&stem).map(|c| c.code.clone()).unwrap_or_default();
+            if module {
+                code = super::chunks::classic_host(&code).map_err(|e| anyhow!("worker {name}: {e}"))?;
+            }
             let mut state = self.state.lock().unwrap();
             state.assets.extend(built.files);
             if self.inline_assets {
@@ -703,15 +694,11 @@ impl Plugin for ForgePlugin {
         }
         let mut code = args.code.to_string();
         let dir = Path::new(args.id).parent().unwrap_or(Path::new("/"));
-        let (mut inline_worker, mut module_worker) = (false, false);
+        let mut inline_worker = false;
         for url in found.iter().rev() {
             let replacement = self.url_expression(&dir.join(&url.specifier), args.id, url.module_worker).await?;
             inline_worker |= replacement.starts_with("new URL(globalThis.__forgeWorkerUrl(");
-            module_worker |= replacement.starts_with("new URL(globalThis.__forgeModuleWorkerUrl(");
             code.replace_range(url.start..url.end, &replacement);
-        }
-        if module_worker {
-            code.insert_str(0, &format!("globalThis.__forgeModuleWorkerUrl ??= ({MODULE_WORKER_HELPER})();\n"));
         }
         if inline_worker {
             // Installed before any statement of the module runs, so even the first `new Worker`
@@ -727,14 +714,6 @@ impl Plugin for ForgePlugin {
 
 /// Single-file builds: turns worker source into a Blob URL, and lets `new Worker(url, { type: "module" })`
 /// start those (classic, self-contained) bundles from `file://`, where module workers are refused.
-/// Single-file module workers: `(entry, [[chunk, segments], …])` → a `blob:` URL for
-/// `new Worker(url, { type: "module" })`. The page makes every blob (WebKit refuses blob URLs made
-/// inside a worker of a `file://` page): each chunk's code with its static imports' blob URLs put
-/// in (odd segments name the imported chunk), a boot module defining the worker's own
-/// `__forgeImport` over those URLs, and a root module importing the boot module, then the entry.
-/// Chunks are evaluated only when imported. Memoized per entry, so restarting a worker makes no new blobs.
-const MODULE_WORKER_HELPER: &str = r#"() => { const R = new Map(), B = (s) => URL.createObjectURL(new Blob([s], { type: "text/javascript" })); return (e, t) => { let r = R.get(e); if (r === undefined) { const T = new Map(t), U = new Map(), u = (n) => { let x = U.get(n); if (x === undefined) { const s = T.get(n); if (!s) throw new Error("forge: missing worker chunk " + n); x = B(s.map((p, i) => (i % 2 ? JSON.stringify(u(p)) : p)).join("")); U.set(n, x); } return x; }; const m = JSON.stringify([...T.keys()].map((n) => [n, u(n)])); r = B("import" + JSON.stringify(B("globalThis.__forgeImport=(m=>n=>{const u=m.get(n);if(u===undefined)throw new Error(\"forge: missing chunk \"+n);return import(u)})(new Map(" + m + "));")) + ";import" + JSON.stringify(u(e)) + ";"); R.set(e, r); } return r; }; }"#;
-
 const INLINE_WORKER_HELPER: &str = "(W) => { const urls = new Set(); if (W) globalThis.Worker = class extends W { constructor(u, o) { super(u, o && o.type === \"module\" && urls.has(String(u)) ? { ...o, type: \"classic\" } : o); } }; return (code) => { const u = URL.createObjectURL(new Blob([code], { type: \"text/javascript\" })); urls.add(u); return u; }; }";
 
 fn safe_stem(path: &Path) -> String {

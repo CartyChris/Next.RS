@@ -6,32 +6,46 @@
 export interface Box {
   left: number;
   width: number;
+  top?: number;
+  height?: number;
 }
 
-/** A box along the inline axis, measured from the track's start edge. */
+/** A box along the inline axis, measured from the track's start edge; `top` and `height` place
+ * it in its row when the track wraps. */
 export interface Span {
   start: number;
   size: number;
+  top?: number;
+  height?: number;
 }
 
 export function toInline(box: Box, track: Box, rtl: boolean): Span {
   const start = rtl ? track.left + track.width - (box.left + box.width) : box.left - track.left;
-  return { start, size: box.width };
+  if (box.top === undefined || track.top === undefined) return { start, size: box.width };
+  return { start, size: box.width, top: box.top - track.top, height: box.height ?? 0 };
 }
 
 export function pointerInline(x: number, track: Box, rtl: boolean): number {
   return rtl ? track.left + track.width - x : x - track.left;
 }
 
-/** The enabled option whose center is closest to `at`, or -1 when every option is disabled. */
-export function nearestEnabled(spans: readonly Span[], disabled: readonly boolean[], at: number): number {
+/** How far `block` (from the track's top) is outside the span's row; 0 inside it or when unknown. */
+const rowDistance = (span: Span, block: number | undefined) =>
+  block === undefined || span.top === undefined ? 0 : Math.max(0, span.top - block, block - span.top - (span.height ?? 0));
+
+/** The enabled option closest to the pointer: in the nearest row (a wrapped track), then by
+ * center along the inline axis; -1 when every option is disabled. */
+export function nearestEnabled(spans: readonly Span[], disabled: readonly boolean[], at: number, block?: number): number {
   let best = -1;
+  let rows = Infinity;
   let distance = Infinity;
   spans.forEach((span, index) => {
     if (disabled[index]) return;
+    const r = rowDistance(span, block);
     const d = Math.abs(span.start + span.size / 2 - at);
-    if (d < distance) {
+    if (r < rows || (r === rows && d < distance)) {
       best = index;
+      rows = r;
       distance = d;
     }
   });

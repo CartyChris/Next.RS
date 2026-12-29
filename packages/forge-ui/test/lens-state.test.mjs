@@ -53,6 +53,24 @@ test("disabled options are skipped for the closest enabled one", () => {
     "rtl: physical x=170 is inline 140, nearer option 2's center (inline 50) than option 0's (inline 250)");
 });
 
+test("a wrapped track: the pointer's row decides, then the nearest option in it", () => {
+  // Five 60px options in a 200px track at (10, 100): three on the first 40px row, two on the second.
+  const wrapped = { left: 10, width: 200, top: 100, height: 80 };
+  const rows = [10, 70, 130, 10, 70].map((left, i) => ({ left, width: 60, top: i < 3 ? 100 : 140, height: 40 }));
+  const spans = rows.map((box) => toInline(box, wrapped, false));
+  assert.deepEqual(spans[3], { start: 0, size: 60, top: 40, height: 40 });
+  const at = (x, y) => nearestEnabled(spans, [false, false, false, false, false], pointerInline(x, wrapped, false), y - wrapped.top);
+  assert.equal(at(40, 160), 3, "the second row's first option, not the first row's");
+  assert.equal(at(100, 160), 4);
+  assert.equal(at(190, 160), 4, "past the end of the second row: its last option");
+  assert.equal(at(40, 120), 0);
+  assert.equal(at(160, 300), 4, "below the track: the nearest row");
+  assert.equal(nearestEnabled(spans, [false, false, false, true, true], pointerInline(40, wrapped, false), 60), 0,
+    "a row with nothing enabled gives way to the nearest row that has something");
+  assert.equal(nearestEnabled(spans, [false, false, false, false, false], pointerInline(40, wrapped, false)), 0,
+    "without a block position, only the inline axis counts (single-row tracks)");
+});
+
 test("the lens stays inside the track", () => {
   assert.equal(lensOffset(150, 100, 300), 100);
   assert.equal(lensOffset(10, 100, 300), 0);

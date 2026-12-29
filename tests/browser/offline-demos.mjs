@@ -12,7 +12,7 @@
 // NODE_PATH, so install it outside the repo (see docs/MAC_CHECKS.md). Do not add it to
 // tests/browser/node_modules.
 // FORGE_OFFLINE_BROWSERS=chromium,webkit[,firefox] selects engines; CHROMIUM_PATH / WEBKIT_PATH pick binaries.
-// Screenshots and results.json (every step's PASS/FAIL/SKIP) go to the artifacts dir.
+// Screenshots and results.json (every step's PASS/FAIL/SKIP, and the worker probes as INFO) go to the artifacts dir.
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
@@ -173,7 +173,7 @@ async function selfTestCorrupt(file) {
 const results = []; // { demo, engine, step, status: PASS|FAIL|SKIP, detail }
 const record = (demo, engine, step, status, detail = "") => {
   results.push({ demo, engine, step, status, detail });
-  console.log(`${status === "PASS" ? "✓" : status === "SKIP" ? "-" : "✗"} ${engine} ${demo}: ${step}${detail ? `  ${detail}` : ""}`);
+  console.log(`${{ PASS: "✓", SKIP: "-", INFO: "·" }[status] ?? "✗"} ${engine} ${demo}: ${step}${detail ? `  ${detail}` : ""}`);
 };
 
 async function step(ctx, name, fn) {
@@ -435,10 +435,11 @@ async function smokeFirstHuman(ctx, page) {
   });
 }
 
-// tests/browser/fixtures/module-worker: Start lazy-loads py-start.js, which starts py.worker.js as a
-// { type: "module" } worker from blob: (top-level await, lazy import("./heavy.js") per message).
+// tests/browser/fixtures/module-worker: Start lazy-loads py-start.js, which starts py.worker.js with
+// { type: "module" } (top-level await, lazy import("./heavy.js") per message); Forge runs its module
+// build as a classic blob: worker (src/build/chunks.rs classic_host).
 async function smokeModuleWorker(ctx, page) {
-  await step(ctx, "Start -> module worker from blob: replies; top-level await ran; heavy.js only after import()", async () => {
+  await step(ctx, "Start -> worker from blob: replies; top-level await ran; heavy.js only after import()", async () => {
     const start = page.locator("#start[data-ready]");
     await start.waitFor({ timeout: BOOT_MS });
     const [worker] = await Promise.all([page.waitForEvent("worker", { timeout: 30_000 }), start.click()]);
@@ -477,6 +478,56 @@ async function smokePackLazy(ctx, page) {
 
 const SMOKE = { relay: smokeRelay, "beacon-course": smokeCourse, "ai-harness": smokeHarness, "python-lab": smokePython, "python-lab-pyodide": smokePyodide, "ai-studio": smokeStudio, "first-human-test": smokeFirstHuman, "module-worker": smokeModuleWorker, "pack-lazy": smokePackLazy };
 const CSP_WATCHED = new Set(["module-worker", "pack-lazy", "python-lab-pyodide"]);
+
+// ── Worker probes (information only, never fail the job): what each engine starts from a file://
+// page under the single-html offline CSP. Each probe replies "ok" or reports its error.
+const PROBE_JS = `
+const B = (s) => URL.createObjectURL(new Blob([s], { type: "text/javascript" }));
+const TLA = "const x = await Promise.resolve('ok'); self.postMessage(x);";
+const probes = [
+  ["1 blob: module worker, one module, top-level await", () => [B(TLA), { type: "module" }]],
+  ["2 blob: module worker, static import of a page blob", () => [B("import { v } from " + JSON.stringify(B("export const v = 'ok';")) + "; self.postMessage(v);"), { type: "module" }]],
+  ["3 blob: module worker, import() of a page blob", () => [B("const { v } = await import(" + JSON.stringify(B("export const v = 'ok';")) + "); self.postMessage(v);"), { type: "module" }]],
+  ["4 data: module worker (CSP worker-src blob: only)", () => ["data:text/javascript," + encodeURIComponent(TLA), { type: "module" }]],
+  ["5 blob: classic worker, Forge's classic host (async function, top-level await)", () => [B('(async()=>{"use strict";' + TLA + '})().catch((e)=>setTimeout(()=>{throw e}));'), undefined]],
+  ["6 blob: classic worker inherits the page CSP (eval refused)", () => [B("let r = 'eval allowed'; try { eval('1'); } catch { r = 'ok'; } self.postMessage(r);"), undefined]],
+];
+const violations = [];
+document.addEventListener("securitypolicyviolation", (e) => violations.push(e.violatedDirective + " " + e.blockedURI));
+const run = ([name, make]) => new Promise((resolve) => {
+  const done = (ok, detail) => { clearTimeout(timer); resolve({ name, ok, detail }); };
+  const timer = setTimeout(() => done(false, "no reply or error event in 5 s"), 5000);
+  try {
+    const w = new Worker(...make());
+    w.onmessage = (e) => done(e.data === "ok", String(e.data));
+    w.onerror = (e) => { e.preventDefault?.(); done(false, "error event: " + (e.message || "(no message)")); };
+  } catch (e) {
+    done(false, "constructor threw " + (e?.name ?? "") + ": " + (e?.message ?? e));
+  }
+});
+window.__probes = (async () => { const out = []; for (const p of probes) out.push(await run(p)); return { out, violations }; })();
+`;
+
+async function workerProbes(engine, browser) {
+  const dir = await mkdtemp(join(tmpdir(), "forge-probes-"));
+  const file = join(dir, "worker-probes.html");
+  await writeFile(file, withOfflineCsp(`<!doctype html><html><head>${CHARSET}<title>worker probes</title></head><body><script type="module" id="__forge_app">${PROBE_JS}</script></body></html>`));
+  const context = await browser.newContext();
+  const logs = [];
+  try {
+    const page = await context.newPage();
+    page.on("console", (m) => { if (m.type() === "error" || m.type() === "warning") logs.push(m.text().slice(0, 160)); });
+    page.on("pageerror", (e) => logs.push(`pageerror: ${e.message}`.slice(0, 160)));
+    await page.goto(pathToFileURL(file).href);
+    const { out, violations } = await page.evaluate(() => window.__probes);
+    for (const p of out) record("worker-probes", engine, p.name, "INFO", `${p.ok ? "PASS" : "FAIL"} ${p.detail}`);
+    record("worker-probes", engine, "CSP violations / console", "INFO", [...violations, ...logs].join(" | ").slice(0, 600) || "none");
+  } catch (e) {
+    record("worker-probes", engine, "probe page", "INFO", `FAIL ${String(e?.message ?? e).split("\n")[0].slice(0, 200)}`);
+  } finally {
+    await context.close();
+  }
+}
 
 async function runDemo(engine, browser, file, out) {
   const kind = kindOf(file), demo = basename(file, ".html");
@@ -606,6 +657,7 @@ async function main() {
       : engine === "webkit" && process.env.WEBKIT_PATH ? { executablePath: process.env.WEBKIT_PATH } : {};
     const browser = await playwright[engine].launch(options);
     try {
+      await workerProbes(engine, browser);
       for (const name of files) {
         // Copy only the HTML: nothing next to it can be loaded by accident.
         const dir = await mkdtemp(join(tmpdir(), "forge-offline-"));
@@ -621,7 +673,8 @@ async function main() {
   const failed = results.filter((r) => r.status === "FAIL");
   console.log("\n| demo | engine | step | result | detail |\n|---|---|---|---|---|");
   for (const r of results) console.log(`| ${r.demo} | ${r.engine} | ${r.step} | ${r.status} | ${r.detail.replaceAll("|", "\\|")} |`);
-  console.log(`\n${results.length - failed.length - results.filter((r) => r.status === "SKIP").length} PASS, ${failed.length} FAIL, ${results.filter((r) => r.status === "SKIP").length} SKIP. Screenshots: ${out}`);
+  const count = (status) => results.filter((r) => r.status === status).length;
+  console.log(`\n${count("PASS")} PASS, ${failed.length} FAIL, ${count("SKIP")} SKIP, ${count("INFO")} INFO (probes). Screenshots: ${out}`);
   await writeFile(join(out, "results.json"), JSON.stringify({ engines, demos: files, results }, null, 2));
   if (failed.length) process.exitCode = 1;
 }

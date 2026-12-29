@@ -389,16 +389,22 @@ declare module "forge:ui/lens-state" {
     export interface Box {
         left: number;
         width: number;
+        top?: number;
+        height?: number;
     }
-    /** A box along the inline axis, measured from the track's start edge. */
+    /** A box along the inline axis, measured from the track's start edge; `top` and `height` place
+     * it in its row when the track wraps. */
     export interface Span {
         start: number;
         size: number;
+        top?: number;
+        height?: number;
     }
     export function toInline(box: Box, track: Box, rtl: boolean): Span;
     export function pointerInline(x: number, track: Box, rtl: boolean): number;
-    /** The enabled option whose center is closest to `at`, or -1 when every option is disabled. */
-    export function nearestEnabled(spans: readonly Span[], disabled: readonly boolean[], at: number): number;
+    /** The enabled option closest to the pointer: in the nearest row (a wrapped track), then by
+     * center along the inline axis; -1 when every option is disabled. */
+    export function nearestEnabled(spans: readonly Span[], disabled: readonly boolean[], at: number, block?: number): number;
     /** Where a lens of `size` centered on `at` starts, kept inside the track. */
     export function lensOffset(at: number, size: number, trackSize: number): number;
     export type LensState = {

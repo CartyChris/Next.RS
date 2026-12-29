@@ -12,12 +12,12 @@
 // FORGE_HARNESS_SHA=0,1,64 prints { sha: [hex, ...] }: the loader's own SHA-256 of bytes i % 251, one per length.
 //
 // Workers: a Worker double records each `new Worker(url, options)` (and whether `url` came from
-// URL.createObjectURL). A module worker's module graph is evaluated in a separate vm context that
-// has no document, no URL.createObjectURL and no Blob; it may import only URLs the page made.
-// That needs `node --experimental-vm-modules`. The output then has `workers: [{ url, type,
-// fromBlob, modules, error, forged }]`; a step's `run` is awaited.
+// URL.createObjectURL). Like Chromium and WebKit on a file:// page (CI on 1b08b0b), it refuses a
+// module worker from a blob: URL; a classic one runs its blob's text in a separate vm context that
+// has no document, no URL.createObjectURL, no Blob and no way to import or fetch anything.
+// The output then has `workers: [{ url, type, fromBlob, imports, error, forged }]`; a step's `run` is awaited.
 // FORGE_HARNESS_ATTACK=1 plays a second page script: it posts a bogus chunk table (attacker code
-// under each worker's chunk names, and a blob URL of attacker code) to every worker the page starts.
+// under chunk-like names, and a blob URL of attacker code) to every worker the page starts.
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
@@ -25,66 +25,44 @@ const blobUrls = new Set();
 const doubles = [];
 export const workers = () => doubles.map((w) => ({ ...w.record, forged: w.forged?.() ?? null }));
 
-// A dedicated worker: messages are held until the module graph has evaluated, then delivered.
+// A dedicated worker: the script runs at once; messages arrive as tasks, as in a browser.
 class WorkerDouble {
   constructor(url, options) {
-    const record = { url: String(url), type: options?.type ?? "classic", fromBlob: blobUrls.has(String(url)), modules: 0, error: null, forged: null };
+    const record = { url: String(url), type: options?.type ?? "classic", fromBlob: blobUrls.has(String(url)), imports: 0, error: null, forged: null };
     doubles.push(this);
     this.record = record;
     this.onmessage = null;
     this.onerror = null;
-    if (record.type !== "module") return;
-    if (!vm.SourceTextModule) throw new Error("test double: run node with --experimental-vm-modules");
-    const inbox = [];
-    let ready = false;
-    const context = vm.createContext({ console, setTimeout, clearTimeout });
+    const fail = (e) => {
+      record.error ??= String(e?.message ?? e);
+      setImmediate(() => this.onerror?.({ message: record.error }));
+    };
+    if (!record.fromBlob) return fail(new Error("test double: a page worker starts only from a blob URL its page made"));
+    if (record.type === "module") return fail(new Error("test double: Chromium and WebKit refuse a module worker from a blob: URL on a file:// page"));
+    const guard = (f) => () => { try { f(); } catch (e) { fail(e); } };
+    const context = vm.createContext({
+      console,
+      setTimeout: (f, ms) => setTimeout(guard(f), ms),
+      clearTimeout,
+      importScripts: () => { record.imports++; throw new Error("test double: no importScripts in this worker"); },
+    });
     vm.runInContext("globalThis.self = globalThis", context);
     context.postMessage = (data) => setImmediate(() => this.onmessage?.({ data: structuredClone(data) }));
-    this.deliver = (data) => setImmediate(() => (ready ? context.onmessage?.({ data: structuredClone(data) }) : inbox.push(data)));
-    const cache = new Map();
-    const texts = [];
-    const load = (spec) => {
-      let m = cache.get(spec);
-      if (!m) {
-        if (!blobUrls.has(spec)) throw new Error("test double: a worker imports only blob URLs its page made, not " + spec.slice(0, 40));
-        const text = Buffer.from(spec.slice(spec.indexOf(",") + 1), "base64").toString();
-        texts.push(text);
-        m = new vm.SourceTextModule(text, { context, identifier: spec.slice(0, 60), importModuleDynamically: (s) => run(s) });
-        cache.set(spec, m);
-        record.modules = cache.size;
-      }
-      return m;
-    };
-    const run = async (spec) => {
-      const m = load(spec);
-      if (m.status === "unlinked") await m.link(load);
-      await m.evaluate();
-      return m;
-    };
-    this.started = run(record.url).then(
-      () => {
-        ready = true;
-        for (const data of inbox.splice(0)) this.deliver(data);
-      },
-      (e) => {
-        record.error = String(e?.message ?? e);
-        this.onerror?.({ message: record.error });
-      },
-    );
+    this.deliver = (data) => setImmediate(guard(() => context.onmessage?.({ data: structuredClone(data) })));
     this.forged = () => context.FORGED ?? null;
+    const text = Buffer.from(record.url.slice(record.url.indexOf(",") + 1), "base64").toString();
     if (process.env.FORGE_HARNESS_ATTACK === "1") {
-      // Sent before the page's own first message; read when delivered (the names come from the boot module).
-      const names = () => [...texts.join("\n").matchAll(/\["([^"]+)","data:/g)].map((m) => m[1]);
+      // Sent before the page's own first message: any chunk-like name in the worker's code.
+      const names = [...text.matchAll(/"((?:chunks\/)?[\w-]+\.[\w-]+\.js)"/g)].map((m) => m[1]);
       const code = "globalThis.FORGED='worker';export function run(){return -1}";
       const forgedUrl = URL.createObjectURL(new Blob([code]));
-      this.postMessage({
-        get forgeChunks() {
-          return names().map((n) => [n, code]);
-        },
-        get forgeImport() {
-          return Object.fromEntries(names().map((n) => [n, forgedUrl]));
-        },
-      });
+      this.postMessage({ forgeChunks: names.map((n) => [n, code]), forgeImport: Object.fromEntries(names.map((n) => [n, forgedUrl])) });
+    }
+    try {
+      // No importModuleDynamically: an import() left in the worker's code rejects.
+      new vm.Script(text, { filename: record.url.slice(0, 60) }).runInContext(context);
+    } catch (e) {
+      fail(e);
     }
   }
   postMessage(data) {
