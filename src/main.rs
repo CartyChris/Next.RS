@@ -1,3 +1,7 @@
+// The async command tree (main -> run -> build -> Rolldown, behind catch_unwind) is deeper than
+// rustc's default query depth when built without incremental compilation (release, CI).
+#![recursion_limit = "256"]
+
 use std::{net::SocketAddr, path::PathBuf};
 
 use anyhow::{Context, Result};

@@ -215,9 +215,13 @@ const booted = (page) => page.waitForFunction(() => (document.getElementById("__
 async function smokeRelay(ctx, page) {
   await step(ctx, "palette: slider -> section focused", async () => {
     const apple = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform));
-    await page.keyboard.press(apple ? "Meta+k" : "Control+k");
     const search = page.getByRole("combobox", { name: "Command palette" });
-    await search.waitFor();
+    // The page is server-rendered: it "boots" before React hydrates and listens for the hotkey.
+    for (let attempt = 0; attempt < 30 && !(await search.isVisible()); attempt++) {
+      await page.keyboard.press(apple ? "Meta+k" : "Control+k");
+      await search.waitFor({ timeout: 1_000 }).catch(() => {});
+    }
+    await search.waitFor({ timeout: 1_000 });
     await page.keyboard.type("slider");
     await page.keyboard.press("Enter");
     await page.locator(".relay-section:focus").waitFor({ timeout: 10_000 });
@@ -241,6 +245,8 @@ async function smokeCourse(ctx, page) {
     await overlay.waitFor({ state: "hidden" });
     await page.keyboard.down("w");
     await page.waitForTimeout(700);
+    // Each frame advances at most 5 fixed steps, so slow CI frames need more wall time for 0.1 s.
+    await page.waitForFunction(() => Number(document.querySelector("[data-time]")?.textContent) > 0, null, { timeout: 10_000 }).catch(() => {});
     await page.keyboard.up("w");
     const time = Number(await page.locator("[data-time]").textContent());
     assert.ok(time > 0, `HUD time ${time}`);
@@ -267,7 +273,7 @@ const doc = (paragraphs) => Buffer.from(paragraphs.join("\n\n"), "utf8");
 
 async function chooseFile(page, name, buffer) {
   const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.getByRole("button", { name: "Open file…" }).click()]);
-  await chooser.setInputFiles({ name, mimeType: "text/markdown", buffer });
+  await chooser.setFiles({ name, mimeType: "text/markdown", buffer });
 }
 
 async function smokeHarness(ctx, page) {
@@ -307,7 +313,8 @@ async function smokeHarness(ctx, page) {
 
 async function smokePython(ctx, page) {
   await step(ctx, "MicroPython label, Run, seed change rebuilds mesh", async () => {
-    await page.waitForFunction(() => /MicroPython/.test(document.querySelector('[data-testid="interpreter"]')?.textContent ?? ""), null, { timeout: BOOT_MS });
+    // Ready: "MicroPython <version> (…)", not "Starting MicroPython…" or "Python failed to start".
+    await page.waitForFunction(() => /^MicroPython /.test(document.querySelector('[data-testid="interpreter"]')?.textContent ?? ""), null, { timeout: BOOT_MS });
     await page.getByRole("button", { name: "Run", exact: true }).click();
     await page.getByTestId("run-status").waitFor({ timeout: BOOT_MS });
     const caption = page.getByText(/ · hash /);
@@ -315,9 +322,10 @@ async function smokePython(ctx, page) {
     const before = await caption.textContent();
     const seed = page.getByLabel("Seed");
     await seed.fill(String(Number(await seed.inputValue()) + 1));
-    await page.waitForFunction((b) => { const el = [...document.querySelectorAll("*")].find((e) => e.children.length === 0 && / · hash /.test(e.textContent ?? "")); return el && el.textContent !== b && !/waiting/.test(el.textContent); }, before, { timeout: BOOT_MS });
-    const after = await caption.textContent();
     const hash = (t) => t.match(/hash (\S+)/)?.[1];
+    // The caption shows the new seed at once; its hash changes only when Python returns the new mesh.
+    await page.waitForFunction((b) => { const el = [...document.querySelectorAll("*")].find((e) => e.children.length === 0 && / · hash /.test(e.textContent ?? "")); return el && el.textContent.match(/hash (\S+)/)?.[1] !== b; }, hash(before), { timeout: BOOT_MS }).catch(() => {});
+    const after = await caption.textContent();
     assert.notEqual(hash(after), hash(before), "mesh hash changed with the seed");
     // Vertex count is reported, not required to differ: geometry.py keeps the vertex count per detail level.
   });
@@ -413,10 +421,12 @@ async function linuxLab(file, out) {
   const engine = "chromium", demo = basename(file, ".html"), ctx = { demo, engine };
   const challenge = `CHALLENGE-${randomBytes(6).toString("hex")}`;
   const terminal = (sel) => (document.querySelector(sel)?.textContent ?? "").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\r/g, "");
-  let transcript = "";
+  let transcript = "", pageText = "";
+  const stacks = [];
   try {
     const run = await openPage(browser, copy, { viewport: { width: 1280, height: 800 } });
     const page = run.page;
+    page.on("pageerror", (e) => stacks.push(e.stack ?? e.message));
     try {
       await step(ctx, "boots (#__forge_root has children)", () => booted(page));
       await step(ctx, "Boot -> `base ~ # ` prompt within 120 s", async () => {
@@ -439,6 +449,7 @@ async function linuxLab(file, out) {
         await page.getByRole("button", { name: "Boot", exact: true }).and(page.locator(":enabled")).waitFor({ timeout: 10_000 });
       });
       transcript = await page.evaluate(terminal, LINUX_TERM).catch((e) => `transcript unavailable: ${e}`);
+      pageText = await page.evaluate(() => document.body.innerText).catch((e) => `page text unavailable: ${e}`);
       await page.screenshot({ path: join(out, `${demo}-${engine}.png`) }).catch(() => {});
       record(demo, engine, "zero blocked external requests", run.blocked.length ? "FAIL" : "PASS", run.blocked.slice(0, 3).join(" "));
       record(demo, engine, "no console errors", run.errors.length ? "FAIL" : "PASS", run.errors.slice(0, 2).join(" | "));
@@ -448,9 +459,11 @@ async function linuxLab(file, out) {
   } finally {
     await browser.close();
   }
-  await writeFile(join(out, "linux-transcript.txt"), `challenge: ${challenge}\n\n${transcript}\n`);
+  await writeFile(join(out, "linux-transcript.txt"), `challenge: ${challenge}\n\n${transcript}\n\n── page text\n${pageText}\n\n── page errors\n${stacks.join("\n\n")}\n`);
   await writeFile(join(out, "results.json"), JSON.stringify({ engines: [engine], demos: [basename(file)], challenge, results }, null, 2));
   const failed = results.filter((r) => r.status === "FAIL");
+  // The job log is often all a reader has: show what the page said and where it threw.
+  if (failed.length) console.log(`── page text (tail)\n${pageText.split("\n").slice(-40).join("\n")}\n── page errors\n${stacks.join("\n\n")}`);
   console.log(`${results.length - failed.length} PASS, ${failed.length} FAIL. Transcript: ${join(out, "linux-transcript.txt")}`);
   if (failed.length) process.exitCode = 1;
 }

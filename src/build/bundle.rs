@@ -455,33 +455,6 @@ pub fn content_hash(bytes: &[u8]) -> String {
     hash.to_hex()[..10].to_string()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn plugin_errors_are_unwrapped() {
-        let raw = "Something went wrong inside rolldown, please report this problem at https://github.com/rolldown/rolldown/issues.\nplugin `forge` threw an error\n\nCaused by:\n    remote import `https://x` (in app/page.tsx) is denied\n\nStack backtrace:\n   0: foo";
-        assert_eq!(clean_diagnostic(raw), "remote import `https://x` (in app/page.tsx) is denied");
-        assert_eq!(clean_diagnostic("  [UNRESOLVED_IMPORT] x  "), "[UNRESOLVED_IMPORT] x");
-        assert!(node_hint("Could not resolve 'node:fs' in a.js").contains("Node.js built-in"));
-        assert!(node_hint("Could not resolve 'fs/promises' in a.js").contains("Node.js built-in"));
-        assert_eq!(node_hint("Could not resolve 'lodash' in a.js"), "");
-    }
-
-    #[tokio::test]
-    async fn a_bundler_panic_is_a_build_error() {
-        let err = catch_bundler_panic::<()>(async { panic!("the runtime host 7 changes the evaluation order") })
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("generate stage"), "{err}");
-        assert!(err.contains("the runtime host 7 changes the evaluation order"), "{err}");
-        assert!(err.contains(r#""codeSplitting": false"#), "{err}");
-        assert_eq!(catch_bundler_panic(async { 42 }).await.unwrap(), 42);
-    }
-}
-
 #[derive(Debug, Default)]
 struct PluginState {
     css: HashMap<String, String>,
@@ -732,4 +705,31 @@ const INLINE_WORKER_HELPER: &str = "(W) => { const urls = new Set(); if (W) glob
 fn safe_stem(path: &Path) -> String {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("asset");
     stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_errors_are_unwrapped() {
+        let raw = "Something went wrong inside rolldown, please report this problem at https://github.com/rolldown/rolldown/issues.\nplugin `forge` threw an error\n\nCaused by:\n    remote import `https://x` (in app/page.tsx) is denied\n\nStack backtrace:\n   0: foo";
+        assert_eq!(clean_diagnostic(raw), "remote import `https://x` (in app/page.tsx) is denied");
+        assert_eq!(clean_diagnostic("  [UNRESOLVED_IMPORT] x  "), "[UNRESOLVED_IMPORT] x");
+        assert!(node_hint("Could not resolve 'node:fs' in a.js").contains("Node.js built-in"));
+        assert!(node_hint("Could not resolve 'fs/promises' in a.js").contains("Node.js built-in"));
+        assert_eq!(node_hint("Could not resolve 'lodash' in a.js"), "");
+    }
+
+    #[tokio::test]
+    async fn a_bundler_panic_is_a_build_error() {
+        let err = catch_bundler_panic::<()>(async { panic!("the runtime host 7 changes the evaluation order") })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("generate stage"), "{err}");
+        assert!(err.contains("the runtime host 7 changes the evaluation order"), "{err}");
+        assert!(err.contains(r#""codeSplitting": false"#), "{err}");
+        assert_eq!(catch_bundler_panic(async { 42 }).await.unwrap(), 42);
+    }
 }

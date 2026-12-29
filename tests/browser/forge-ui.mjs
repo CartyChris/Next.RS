@@ -214,7 +214,7 @@ async function checkDialog(page, audit) {
   await dialog.waitFor({ state: "hidden" });
   await focusIs(trigger, "the New release trigger after scheduling");
   await page.getByRole("tabpanel", { name: "Releases" }).getByText("Browser smoke", { exact: true }).waitFor();
-  const notificationLog = page.getByRole("log", { name: "Notifications" });
+  const notificationLog = page.getByRole("log", { name: "Notifications", exact: true });
   assert.equal(await notificationLog.getAttribute("aria-live"), "polite");
   const notice = notificationLog.getByText("Release scheduled", { exact: true });
   await notice.waitFor();
