@@ -291,14 +291,22 @@ pub fn run(cwd: &Path, feature: Option<&str>, target: Target) -> Report {
         });
     }
     if wanted("linux") {
-        checks.push(not_ok(
-            "linux",
-            "guests",
-            Status::Unsupported,
-            false,
-            "Linux guests are not available in this build",
-            "none in this build: use a Linux VM or container directly",
-        ));
+        // The same probes as `forge linux doctor` (lock and browser notes stay there).
+        for c in crate::linux::doctor(cwd, None).checks {
+            let required = c.id == "unkernel";
+            checks.push(match (c.id, c.fix) {
+                ("node" | "unkernel", None) => ok("linux", c.id, required, c.detail),
+                ("node" | "unkernel", Some(fix)) => not_ok(
+                    "linux",
+                    c.id,
+                    Status::Missing,
+                    required,
+                    c.detail,
+                    format!("{fix} (details: forge linux doctor)"),
+                ),
+                _ => continue,
+            });
+        }
     }
     let project = cwd.join(CONFIG_FILE).is_file().then(|| {
         project_checks(cwd, target, &mut checks);

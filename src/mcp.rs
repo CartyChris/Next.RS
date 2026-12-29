@@ -54,6 +54,11 @@ pub const DOCS: &[(&str, &str, &str)] = &[
         "Opt-in Rattle tooling for the remaining_budget contract: doctor, init, check, report (no proof has run here)",
         include_str!("../docs/RATTLE.md"),
     ),
+    (
+        "linux",
+        "Opt-in Linux guest (unkernel, aarch64 BusyBox) in one offline HTML file: forge linux doctor, list, add",
+        include_str!("../docs/LINUX.md"),
+    ),
 ];
 
 pub fn document(requested: &str) -> Result<(&'static str, &'static str, &'static str)> {
@@ -443,6 +448,15 @@ fn tools() -> Value {
                 "dir": { "type": "string", "description": "Module directory (contains MODULE.bazel)", "default": "." }
             } },
             "annotations": read_only
+        },
+        {
+            "name": "forge_linux_list",
+            "title": "List Linux guests",
+            "description": "List the Linux guests a project can boot with unkernel: family, arch, bytes, sha256, whether present on this machine, licence and mode (embedded = the BusyBox base inside node_modules/unkernel; local-image = Alpine/Debian from a file the user picks). Read-only: reads local files, downloads nothing.",
+            "inputSchema": { "type": "object", "properties": {
+                "root": { "type": "string", "description": "Project directory (contains node_modules/unkernel)", "default": "." }
+            } },
+            "annotations": read_only
         }
     ])
 }
@@ -651,6 +665,10 @@ async fn call_tool(name: &str, args: &Value) -> Result<Value> {
         "forge_rattle_report" => {
             let report = crate::rattle::report(Path::new(arg_str(args, "dir").unwrap_or(".")))?;
             Ok(text_result(report.human(), Some(serde_json::to_value(&report)?)))
+        }
+        "forge_linux_list" => {
+            let list = crate::linux::list(Path::new(arg_str(args, "root").unwrap_or(".")))?;
+            Ok(text_result(list.human(), Some(serde_json::to_value(&list)?)))
         }
         other => bail!("Unknown tool \"{other}\". Call tools/list for the available tools."),
     }

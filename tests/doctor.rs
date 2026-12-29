@@ -57,9 +57,11 @@ fn json_report_has_a_stable_shape_and_covers_every_feature() {
     {
         assert!(checks.iter().any(|c| c["feature"] == feature), "missing feature {feature}");
     }
-    let linux = check(&report, "linux", "guests");
-    assert_eq!(linux["status"], "unsupported");
-    assert!(linux["detail"].as_str().unwrap().contains("not available in this build"));
+    for id in ["node", "unkernel"] {
+        let linux = check(&report, "linux", id);
+        assert_ne!(linux["status"], "unsupported", "{linux}");
+        assert!(!linux["detail"].as_str().unwrap().contains("not available"), "{linux}");
+    }
 
     let human = doctor(&dir, None, &[]);
     assert!(human.status.success());
@@ -129,5 +131,24 @@ fn project_dependencies_point_at_npm_ci() {
     std::fs::write(modules.join("package.json"), r#"{ "version": "1.31.1" }"#).unwrap();
     let report = json(&doctor(&dir, None, &["--json", "--feature", "ai-harness"]));
     assert_eq!(check(&report, "ai-harness", "onnxruntime-web")["status"], "ok");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn linux_reports_the_same_checks_as_forge_linux_doctor() {
+    let dir = temp("linux");
+    let empty = dir.join("empty-bin");
+    std::fs::create_dir_all(&empty).unwrap();
+    let report = json(&doctor(&dir, Some(&empty), &["--json", "--feature", "linux"]));
+    let checks = report["checks"].as_array().unwrap();
+    assert!(checks.iter().all(|c| c["feature"] == "linux"), "{report:#}");
+    let node = check(&report, "linux", "node");
+    assert_eq!(node["status"], "missing");
+    assert!(node["detail"].as_str().unwrap().contains("no node found"), "{node}");
+    assert!(node["fix"].as_str().unwrap().contains("24.20"), "{node}");
+    let unkernel = check(&report, "linux", "unkernel");
+    assert_eq!(unkernel["status"], "missing");
+    assert_eq!(unkernel["required"], true);
+    assert!(unkernel["fix"].as_str().unwrap().starts_with("npm install --save-exact unkernel@"), "{unkernel}");
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -55,7 +55,9 @@ All built with `forge build --target single-html --offline` and classified by `f
 | LiveKit voice connect/interrupt | livekit-client 2.26.3 | connected client | NOT RUN: no LiveKit server or agent | NOT RUN | NOT RUN | NOT RUN | NOT RUN: needs a LiveKit server |
 | Native Notes desktop app | Tauri 2 | native | NOT RUN: not attempted in the build environment | n/a | n/a | n/a | NOT RUN: pending MAC_CHECKS section 6 (CI `desktop` job builds it on macos-15) |
 | Rattle proof of `remaining_budget` | Rattle + Bazel | tooling | PASS for tooling (tests/rattle.rs 15, lib 3; fake runners); proof NOT RUN: no bazel/toolchain, github.com blocked | n/a | n/a | n/a | NOT RUN: proofs need isolated x86-64 Linux |
-| Linux / Apple / OpenBSD guests | unkernel / v86 | n/a | NOT IMPLEMENTED: images and GitHub sources unreachable (403) | n/a | n/a | n/a | n/a |
+| Linux guest boot (examples/linux-lab) | unkernel 0.3.0 (Linux 7.3.8 aarch64, BusyBox) | self-contained offline | PASS on Node 24.24.0, network blocked: 3 boots 297 / 155 / 140 ms to prompt, CHALLENGE echoed, /proc/version + file round trip, poweroff code 0, peak RSS 340.3 MiB; kernel taken from the built file boots in 295 ms; `npm test` 19/19 on Node 24 (17 + 2 skipped on Node 22) | NOT RUN: pending CI offline-demos | NOT RUN: pending CI | NOT RUN: pending CI | NOT RUN: pending CI (macOS Chromium, WebKit) |
+| Linux guest single file | forge build --offline | self-contained offline | PASS: 6,564,062 B, entry 232,600 B, kernel gzip 5,029,936 B embedded once as a lazy chunk, 0 runtime URLs | n/a | n/a | n/a | n/a |
+| Apple / OpenBSD / other guest kernels | n/a | n/a | NOT IMPLEMENTED: no runtime obtainable or verifiable (sources returned 403) | n/a | n/a | n/a | n/a |
 
 ## Browser suites
 

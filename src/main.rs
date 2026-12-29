@@ -193,6 +193,72 @@ enum Command {
         #[command(subcommand)]
         command: RattleCommand,
     },
+    /// Opt-in Linux guest (unkernel, aarch64) for a project's page: check the machine, list what
+    /// can boot, and lock the embedded BusyBox base. Never downloads a kernel or an image.
+    Linux {
+        #[command(subcommand)]
+        command: LinuxCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum LinuxCommand {
+    /// Node with standard JSPI (24.20+) for Node boots, unkernel in node_modules, the lock, and
+    /// the browsers upstream names. Always exits 0.
+    Doctor {
+        #[arg(default_value = ".")]
+        root: PathBuf,
+        #[arg(long)]
+        json: bool,
+        /// The node binary to check (default: `node` on PATH).
+        #[arg(long)]
+        node: Option<PathBuf>,
+    },
+    /// Distros: family, arch, size, sha256, whether present here, licence and modes
+    /// (embedded / local-image).
+    List {
+        #[arg(default_value = ".")]
+        root: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Write linux.lock.json for the base system in node_modules/unkernel (idempotent).
+    Add {
+        /// busybox (alpine and debian need a local image picked in the page)
+        distro: String,
+        #[arg(default_value = ".")]
+        root: PathBuf,
+        /// Embed the kernel bundle in the single HTML.
+        #[arg(long)]
+        embed: bool,
+    },
+}
+
+fn linux(command: LinuxCommand) -> Result<()> {
+    use nextrs::linux;
+    match command {
+        LinuxCommand::Doctor { root, json, node } => {
+            let report = linux::doctor(&root, node.as_deref());
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", report.human());
+            }
+        }
+        LinuxCommand::List { root, json } => {
+            let list = linux::list(&root)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            } else {
+                print!("{}", list.human());
+            }
+        }
+        LinuxCommand::Add { distro, root, embed } => match linux::add(&root, &distro, embed)? {
+            linux::Added::Wrote(path, text) => println!("{text}  wrote   {}", path.display()),
+            linux::Added::Unchanged(path, text) => println!("{text}  unchanged {}", path.display()),
+        },
+    }
+    Ok(())
 }
 
 #[derive(Subcommand)]
@@ -350,6 +416,7 @@ async fn main() {
 
 async fn run(cli: Cli) -> Result<()> {
     match cli.command {
+        Command::Linux { command } => linux(command)?,
         Command::Rattle { command } => {
             let code = rattle(command)?;
             if code != 0 {

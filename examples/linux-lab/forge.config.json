@@ -1,0 +1,8 @@
+{
+  "title": "Linux Lab · Next.RS",
+  "build": {
+    "wasm": [
+      { "name": "levelcheck", "manifestPath": "rust/levelcheck/Cargo.toml" }
+    ]
+  }
+}

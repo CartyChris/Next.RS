@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "distro": "busybox",
+  "arch": "aarch64",
+  "mode": "embedded",
+  "unkernel": {
+    "version": "0.3.0-261211-8c60aa6",
+    "file": "node_modules/unkernel/dist/unkernel.wasm",
+    "bytes": 13346400,
+    "sha256": "462be42ae29e3b0797dbb49fd55bf1a092d8b7f31c4dcd781c42038edd52d61b"
+  },
+  "licence": "GPL-2.0-only AND MIT",
+  "source": "https://github.com/pithings/unkernel (kernel patches, guest/), https://kernel.org, https://busybox.net"
+}

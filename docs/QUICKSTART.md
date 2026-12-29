@@ -115,15 +115,29 @@ npm run desktop:build                         # installers for the current OS
 
 Needs stable Rust and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS. See [NATIVE.md](NATIVE.md) and, for a Mac release `.app`, [MAC_CHECKS.md](MAC_CHECKS.md).
 
-## 7. Guest operating systems: not implemented
+## 7. Guest operating systems: Linux
 
-Linux, Apple and OpenBSD guests running inside the page are **not implemented in this build**. The guest images and runtimes (unkernel, v86) and their GitHub release sources were unreachable from the build environment (github.com, cdn.openbsd.org and the CDNs returned 403), so nothing could be built or verified. Planned names, **not yet available**:
+A real Linux 7.3 kernel (aarch64, unkernel 0.3.0, BusyBox shell) booted from one offline HTML file. Details: [LINUX.md](LINUX.md).
 
-- `forge:guest` (guest selector virtual module): not yet available
-- `forge:linux` (Linux guest via unkernel/v86): not yet available
-- Apple and OpenBSD guests: not yet available
+```bash
+forge new my-linux -t linux        # or: cd examples/linux-lab
+cd my-linux
+npm ci                             # postinstall runs tools/prepare.mjs (verifies and packs the kernel)
+forge linux doctor                 # node 24.20+, unkernel in node_modules, linux.lock.json
+forge linux list                   # busybox (embedded), alpine/debian (local image only)
+forge linux add busybox --embed    # writes linux.lock.json
+npm test                           # Node boot tests skip below Node 24.20
+npm run build                      # prepare + forge build --target single-html --offline -> dist/index.html
+```
 
-`forge doctor --feature linux` reports the same.
+- Node **24.20 or newer** is needed for the Node boot tests (standard JSPI); the page itself needs no Node.
+- Browsers, per unkernel's own claim (not verified by Forge): Chrome 137+, Edge 137+, Firefox 153+, Safari 27+ (JSPI). The page runs `checkSupport()` before it boots.
+- Licences: the kernel and BusyBox are GPL-2.0. A file you distribute carries GPL-2.0 binaries; the corresponding sources are listed in the project's `SOURCES.md` (see `LICENSES.md`).
+- Forge never downloads a kernel or distro image; the payload comes from the project's `node_modules`.
+
+Apple and OpenBSD guests, and other kernels, are **not implemented**: no runtime that boots them in a page could be obtained or verified from the build environment (GitHub release sources and cdn.openbsd.org returned 403).
+
+`forge doctor --feature linux` runs the same Node and unkernel checks as `forge linux doctor`.
 
 ## 8. Checking a single file
 

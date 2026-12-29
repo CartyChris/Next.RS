@@ -8,6 +8,7 @@ pub mod budget;
 pub mod build;
 pub mod config;
 pub mod doctor;
+pub mod linux;
 pub mod mcp;
 #[cfg(feature = "pack")]
 pub mod pack;

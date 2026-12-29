@@ -1,0 +1,11 @@
+.lab-term { max-height: 26rem; overflow: auto; border-radius: 10px; background: #05070a; color: #d7e3d0; padding: 0.75rem; margin-bottom: 0.75rem; }
+.lab-term:focus-visible { outline: 2px solid var(--forge-ui-accent, #7ee787); outline-offset: 2px; }
+.lab-term pre, .lab-log, .lab-level { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 0.8rem/1.45 var(--forge-ui-font-mono, ui-monospace, monospace); }
+.lab-log { max-height: 16rem; overflow: auto; padding: 0.75rem; border-radius: 10px; background: color-mix(in oklab, currentColor 5%, transparent); }
+.lab-level { white-space: pre; overflow: auto; line-height: 1.1; letter-spacing: 0.15em; padding: 0.5rem; border-radius: 8px; background: color-mix(in oklab, currentColor 5%, transparent); }
+.lab-line { flex: 1; }
+.lab-report { display: grid; grid-template-columns: max-content 1fr; gap: 0.35rem 0.75rem; margin: 0; font-size: 0.85rem; }
+.lab-report dt { opacity: 0.7; }
+.lab-report dd { margin: 0; overflow-wrap: anywhere; font-family: var(--forge-ui-font-mono, ui-monospace, monospace); font-size: 0.78rem; white-space: pre-wrap; }
+.lab-licences { margin: 0; padding-left: 1.1rem; display: grid; gap: 0.35rem; font-size: 0.85rem; }
+.lab-download { font-weight: 600; }

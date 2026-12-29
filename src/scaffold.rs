@@ -150,6 +150,18 @@ pub const TEMPLATES: &[(&str, &str, Files)] = &[
             "test/built.test.mjs", "test/parity.test.mjs", "test/preprocess.test.mjs", "test/redact.test.mjs",
             "tools/data.jsonl", "tools/test_train.py", "tools/train.py"),
     ),
+    (
+        "linux",
+        "Linux guest (unkernel, aarch64 BusyBox) in one offline HTML file: terminal, files, Rust-checked levels",
+        files!("linux-lab": "README.md", "LICENSES.md", "SOURCES.md", "package.json", "package-lock.json",
+            "forge.config.json", "tsconfig.json", "linux.lock.json", "app/page.tsx", "app/layout.tsx", "app/lab.css",
+            "app/linux.worker.ts", "app/_linux/blockdev.ts", "app/_linux/console.ts", "app/_linux/kernel-host.ts",
+            "app/_linux/level.ts", "app/_linux/payload.ts", "app/_linux/protocol.ts", "app/_linux/session.ts",
+            "rust/levelcheck/.gitignore", "rust/levelcheck/Cargo.toml", "rust/levelcheck/Cargo.lock",
+            "rust/levelcheck/src/lib.rs", "test/blockdev.test.mjs", "test/boot.test.mjs", "test/built.test.mjs",
+            "test/console.test.mjs", "test/level.test.mjs", "test/node24.mjs", "test/protocol.test.mjs",
+            "test/session.test.mjs", "tools/boot-node.mjs", "tools/prepare.mjs"),
+    ),
 ];
 
 type Binary = &'static [(&'static str, &'static [u8])];
@@ -179,6 +191,7 @@ pub fn next_commands(template: &str) -> &'static [&'static str] {
         "native" => &["npm ci", "npm run desktop:dev"],
         "course" => &["npm ci", "npm test", "forge dev"],
         "ai-harness" => &["npm ci", "npm test", "forge build --target single-html --offline"],
+        "linux" => &["npm ci", "forge linux doctor", "npm test", "npm run build"],
         _ => &["npm install", "forge dev"],
     }
 }

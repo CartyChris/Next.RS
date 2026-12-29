@@ -4,13 +4,16 @@
 // Usage:
 //   node tests/browser/offline-demos.mjs [demos dir] [artifacts dir]
 //   node tests/browser/offline-demos.mjs --self-test-corrupt <ai-harness.html>   (no browser needed)
+//   node tests/browser/offline-demos.mjs --linux-lab <linux-lab.html> [artifacts dir]   (Chromium only:
+//     Boot, wait <= 120 s for the shell prompt, echo a random CHALLENGE, Stop; writes linux-transcript.txt)
 //
 // Playwright is resolved like the other tests/browser scripts: require("playwright") honours
 // NODE_PATH, so install it outside the repo (see docs/MAC_CHECKS.md). Do not add it to
 // tests/browser/node_modules.
-// FORGE_OFFLINE_BROWSERS=chromium,webkit selects engines; CHROMIUM_PATH / WEBKIT_PATH pick binaries.
+// FORGE_OFFLINE_BROWSERS=chromium,webkit[,firefox] selects engines; CHROMIUM_PATH / WEBKIT_PATH pick binaries.
+// Screenshots and results.json (every step's PASS/FAIL/SKIP) go to the artifacts dir.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -62,19 +65,64 @@ const scriptHash = (element) => {
   return createHash("sha256").update(text, "utf8").digest("base64");
 };
 
+const WASM = "data:application/wasm;base64,";
+const CHUNK = /<script type="application\/x-forge-chunk" data-name="([^"]+)"([^>]*)>([\s\S]*?)<\/script>/g;
+const APP = /<script type="module" id="__forge_app">[\s\S]*?<\/script>/;
+const sha256hex = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+/** Re-pin the offline CSP from the old __forge_app element to the one now in `out`. */
+function repin(out, oldElement) {
+  const oldHash = scriptHash(oldElement);
+  assert.ok(out.includes(`'sha256-${oldHash}'`), "the offline CSP pins the original script");
+  return out.replace(`'sha256-${oldHash}'`, `'sha256-${scriptHash(out.match(APP)[0])}'`);
+}
+
+/**
+ * The JavaScript that holds the embedded wasm, and `rebuild(js)` -> the HTML with that JS swapped in
+ * (re-packed, chunk integrity hash and CSP re-pinned). Handles a packed __forge_app script and, since
+ * Rolldown chunks, a lazy chunk element (src/build/html.rs loader: base122 + deflate-raw, sha256 in G).
+ */
 export function unpack(html) {
   const m = html.match(PACKED);
-  if (!m) throw new Error("no packed __forge_app script (built without compression?)");
-  return { match: m, js: inflateRawSync(base122Decode(m[1], Number(m[2]))).toString("utf8") };
+  if (m) {
+    const js = inflateRawSync(base122Decode(m[1], Number(m[2]))).toString("utf8");
+    return {
+      js,
+      rebuild(bad) {
+        const bytes = deflateRawSync(Buffer.from(bad, "utf8"), { level: 9 });
+        const element = `<script type="module" id="__forge_app">const s="${base122Encode(bytes)}",I=[0,10,13,34,92,60],b=new Uint8Array(${bytes.length});${m[3]}</script>`;
+        return repin(html.slice(0, m.index) + element + html.slice(m.index + m[0].length), m[0]);
+      },
+    };
+  }
+  for (const c of html.matchAll(CHUNK)) {
+    const z = / data-deflated="(\d+)"/.exec(c[2]);
+    const bytes = z ? inflateRawSync(base122Decode(c[3], Number(z[1]))) : Buffer.from(c[3], "utf8");
+    const js = bytes.toString("utf8");
+    if (!js.includes(WASM)) continue;
+    return {
+      js,
+      rebuild(bad) {
+        const raw = Buffer.from(bad, "utf8");
+        const packed = z ? deflateRawSync(raw, { level: 9 }) : null;
+        const attrs = packed ? c[2].replace(/ data-deflated="\d+"/, ` data-deflated="${packed.length}"`) : c[2];
+        const element = `<script type="application/x-forge-chunk" data-name="${c[1]}"${attrs}>${packed ? base122Encode(packed) : bad}</script>`;
+        const swapped = html.slice(0, c.index) + element + html.slice(c.index + c[0].length);
+        const app = swapped.match(APP)[0], oldHex = sha256hex(bytes);
+        assert.equal(app.split(oldHex).length, 2, `the loader pins chunk ${c[1]} once`);
+        return repin(swapped.replace(app, app.replace(oldHex, sha256hex(raw))), app);
+      },
+    };
+  }
+  throw new Error("no packed __forge_app script and no chunk with an embedded wasm data URL");
 }
 
 /** A copy of `html` whose embedded wasm data URL has its magic and a middle span flipped. */
 export function corruptWasm(html) {
-  const { match, js } = unpack(html);
-  const marker = "data:application/wasm;base64,";
-  const start = js.indexOf(marker);
+  const { js, rebuild } = unpack(html);
+  const start = js.indexOf(WASM);
   if (start < 0) throw new Error("no embedded data:application/wasm URL");
-  const body = start + marker.length;
+  const body = start + WASM.length;
   let end = body;
   while (end < js.length && /[A-Za-z0-9+/=]/.test(js[end])) end++;
   const flip = (ch) => (ch === "A" ? "B" : "A");
@@ -82,13 +130,7 @@ export function corruptWasm(html) {
   for (let i = 0; i < 8; i++) chars[i] = flip(chars[i]); // "\0asm" magic + version
   const mid = Math.floor(chars.length / 2) & ~3;
   for (let i = mid; i < mid + 256 && i < chars.length - 4; i++) chars[i] = flip(chars[i]);
-  const bad = js.slice(0, body) + chars.join("") + js.slice(end);
-  const bytes = deflateRawSync(Buffer.from(bad, "utf8"), { level: 9 });
-  const element = `<script type="module" id="__forge_app">const s="${base122Encode(bytes)}",I=[0,10,13,34,92,60],b=new Uint8Array(${bytes.length});${match[3]}</script>`;
-  const out = html.slice(0, match.index) + element + html.slice(match.index + match[0].length);
-  const oldHash = scriptHash(match[0]);
-  assert.ok(out.includes(`'sha256-${oldHash}'`), "the offline CSP pins the original script");
-  return out.replace(`'sha256-${oldHash}'`, `'sha256-${scriptHash(element)}'`);
+  return rebuild(js.slice(0, body) + chars.join("") + js.slice(end));
 }
 
 async function selfTestCorrupt(file) {
@@ -97,8 +139,7 @@ async function selfTestCorrupt(file) {
   const before = unpack(html).js, after = unpack(bad).js;
   assert.equal(after.length, before.length, "same JS length, only base64 characters changed");
   assert.notEqual(after, before);
-  const m = bad.match(PACKED);
-  assert.ok(bad.includes(`'sha256-${scriptHash(m[0])}'`), "CSP hash matches the rewritten script");
+  assert.ok(bad.includes(`'sha256-${scriptHash(bad.match(APP)[0])}'`), "CSP hash matches the rewritten script");
   const wasm = (js) => Buffer.from(js.slice(js.indexOf("data:application/wasm;base64,") + 29, js.indexOf("data:application/wasm;base64,") + 29 + 8), "base64");
   assert.deepEqual([...wasm(before).subarray(0, 4)], [0, 0x61, 0x73, 0x6d], "original starts with \\0asm");
   assert.notDeepEqual([...wasm(after).subarray(0, 4)], [0, 0x61, 0x73, 0x6d], "corrupted magic");
@@ -128,10 +169,11 @@ const kindOf = (file) => {
   if (name.startsWith("ai-harness")) return "ai-harness";
   if (name.startsWith("python-lab")) return "python-lab";
   if (name.startsWith("ai-studio")) return "ai-studio";
+  if (name.startsWith("first-human-test")) return "first-human-test";
   return "boot-only";
 };
 
-async function openPage(browser, file, { viewport, clipboardDenied = false }) {
+async function openPage(browser, file, { viewport, clipboardDenied = false, recordBlobs = false }) {
   const context = await browser.newContext({ viewport, acceptDownloads: true });
   const blocked = [], errors = [];
   const external = (url) => !/^(file|data|blob):/.test(url);
@@ -148,6 +190,17 @@ async function openPage(browser, file, { viewport, clipboardDenied = false }) {
     await context.addInitScript(() => {
       const deny = () => Promise.reject(new DOMException("Clipboard permission denied", "NotAllowedError"));
       if (navigator.clipboard) Object.defineProperty(navigator.clipboard, "writeText", { value: deny, configurable: true });
+    });
+  }
+  if (recordBlobs) {
+    // Keep every JavaScript blob the loader turns into a module URL, in creation order.
+    await context.addInitScript(() => {
+      const make = URL.createObjectURL.bind(URL);
+      window.__forgeBlobs = [];
+      URL.createObjectURL = (blob) => {
+        if (blob instanceof Blob && blob.type === "text/javascript") window.__forgeBlobs.push(blob);
+        return make(blob);
+      };
     });
   }
   const page = await context.newPage();
@@ -280,13 +333,33 @@ async function smokeStudio(ctx, page) {
   });
 }
 
-const SMOKE = { relay: smokeRelay, "beacon-course": smokeCourse, "ai-harness": smokeHarness, "python-lab": smokePython, "ai-studio": smokeStudio };
+// tools/ci/first-human-test.sh: the click lazy-imports app/heavy.js, whose run() returns 42.
+async function smokeFirstHuman(ctx, page) {
+  const heavyBlobs = () => page.evaluate(async () => {
+    const texts = await Promise.all(window.__forgeBlobs.map((b) => b.text()));
+    return { total: texts.length, heavy: texts.filter((t) => t.includes("HEAVY_MARKER")).length, ran: globalThis.HEAVY_MARKER ?? null };
+  });
+  await step(ctx, "lazy chunk blob module appears only after the click; page shows 42", async () => {
+    const before = await heavyBlobs();
+    assert.ok(before.total > 0, "the loader made module blobs for the entry and route chunks");
+    assert.equal(before.heavy, 0, "no heavy chunk module before the click");
+    assert.equal(before.ran, null, "heavy.js has not run");
+    await page.locator("#inc").click();
+    await page.waitForFunction(() => document.getElementById("heavy-result")?.textContent === "42", null, { timeout: 15_000 });
+    const after = await heavyBlobs();
+    assert.equal(after.heavy, 1, `one heavy chunk module after the click (${after.total} blobs)`);
+    assert.ok(after.total > before.total, "a new blob module was created by the click");
+    assert.equal(after.ran, "heavy ran");
+  });
+}
+
+const SMOKE = { relay: smokeRelay, "beacon-course": smokeCourse, "ai-harness": smokeHarness, "python-lab": smokePython, "ai-studio": smokeStudio, "first-human-test": smokeFirstHuman };
 
 async function runDemo(engine, browser, file, out) {
   const kind = kindOf(file), demo = basename(file, ".html");
   const ctx = { demo, engine };
   for (const [label, viewport] of [["desktop", { width: 1280, height: 800 }], ["mobile", { width: 390, height: 844 }]]) {
-    const run = await openPage(browser, file, { viewport, clipboardDenied: kind === "relay" });
+    const run = await openPage(browser, file, { viewport, clipboardDenied: kind === "relay", recordBlobs: kind === "first-human-test" });
     try {
       await step({ demo, engine }, `${label}: boots (#__forge_root has children)`, () => booted(run.page));
       if (label === "desktop" && SMOKE[kind]) await SMOKE[kind](ctx, run.page);
@@ -325,7 +398,65 @@ async function corruptCheck(engine, browser, file, out) {
   }
 }
 
+// examples/linux-lab (app/page.tsx, app/_linux/console.ts): "Boot" / "Stop" buttons, the console
+// in `.lab-term pre` (escapes already stripped by splitConsole), a "Command" text input (Enter sends
+// the line). The base shell prompt is `base ~ # ` followed by ESC[6n; the page strips the escape, and
+// so does this check in case a build does not.
+const LINUX_TERM = ".lab-term pre";
+async function linuxLab(file, out) {
+  await mkdir(out, { recursive: true });
+  const dir = await mkdtemp(join(tmpdir(), "forge-linux-"));
+  const copy = join(dir, basename(file));
+  await copyFile(file, copy);
+  const playwright = createRequire(import.meta.url)("playwright");
+  const browser = await playwright.chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
+  const engine = "chromium", demo = basename(file, ".html"), ctx = { demo, engine };
+  const challenge = `CHALLENGE-${randomBytes(6).toString("hex")}`;
+  const terminal = (sel) => (document.querySelector(sel)?.textContent ?? "").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\r/g, "");
+  let transcript = "";
+  try {
+    const run = await openPage(browser, copy, { viewport: { width: 1280, height: 800 } });
+    const page = run.page;
+    try {
+      await step(ctx, "boots (#__forge_root has children)", () => booted(page));
+      await step(ctx, "Boot -> `base ~ # ` prompt within 120 s", async () => {
+        await page.getByRole("button", { name: "Boot", exact: true }).click();
+        await page.waitForFunction((sel) => {
+          const text = (document.querySelector(sel)?.textContent ?? "").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\r/g, "");
+          return /(^|\n)base [^\n]*# $/.test(text);
+        }, LINUX_TERM, { timeout: 120_000 });
+      });
+      await step(ctx, `echo ${challenge} echoes back`, async () => {
+        const input = page.getByRole("textbox", { name: "Command", exact: true });
+        // fill() waits until the input is enabled (phase "running").
+        await input.fill(`echo ${challenge}`);
+        await input.press("Enter");
+        await page.waitForFunction(({ sel, c }) => (document.querySelector(sel)?.textContent ?? "").split("\n").some((l) => l.trim() === c), { sel: LINUX_TERM, c: challenge }, { timeout: 30_000 });
+      });
+      await step(ctx, "Stop -> Boot enabled again within 10 s", async () => {
+        await page.getByRole("button", { name: "Stop", exact: true }).click();
+        // The page waits up to 5 s for the guest, then terminates its worker; phase returns to idle.
+        await page.getByRole("button", { name: "Boot", exact: true }).and(page.locator(":enabled")).waitFor({ timeout: 10_000 });
+      });
+      transcript = await page.evaluate(terminal, LINUX_TERM).catch((e) => `transcript unavailable: ${e}`);
+      await page.screenshot({ path: join(out, `${demo}-${engine}.png`) }).catch(() => {});
+      record(demo, engine, "zero blocked external requests", run.blocked.length ? "FAIL" : "PASS", run.blocked.slice(0, 3).join(" "));
+      record(demo, engine, "no console errors", run.errors.length ? "FAIL" : "PASS", run.errors.slice(0, 2).join(" | "));
+    } finally {
+      await run.context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+  await writeFile(join(out, "linux-transcript.txt"), `challenge: ${challenge}\n\n${transcript}\n`);
+  await writeFile(join(out, "results.json"), JSON.stringify({ engines: [engine], demos: [basename(file)], challenge, results }, null, 2));
+  const failed = results.filter((r) => r.status === "FAIL");
+  console.log(`${results.length - failed.length} PASS, ${failed.length} FAIL. Transcript: ${join(out, "linux-transcript.txt")}`);
+  if (failed.length) process.exitCode = 1;
+}
+
 async function main() {
+  if (process.argv[2] === "--linux-lab") return linuxLab(resolve(process.argv[3]), resolve(process.argv[4] ?? process.env.FORGE_BROWSER_ARTIFACTS ?? join(root, ".forge/browser-linux-lab")));
   if (process.argv[2] === "--self-test-corrupt") return selfTestCorrupt(resolve(process.argv[3] ?? join(DEFAULT_DEMOS, "ai-harness.html")));
   const demos = resolve(process.argv[2] ?? DEFAULT_DEMOS);
   const out = resolve(process.argv[3] ?? process.env.FORGE_BROWSER_ARTIFACTS ?? join(root, ".forge/browser-offline-demos"));
@@ -357,6 +488,7 @@ async function main() {
   console.log("\n| demo | engine | step | result | detail |\n|---|---|---|---|---|");
   for (const r of results) console.log(`| ${r.demo} | ${r.engine} | ${r.step} | ${r.status} | ${r.detail.replaceAll("|", "\\|")} |`);
   console.log(`\n${results.length - failed.length - results.filter((r) => r.status === "SKIP").length} PASS, ${failed.length} FAIL, ${results.filter((r) => r.status === "SKIP").length} SKIP. Screenshots: ${out}`);
+  await writeFile(join(out, "results.json"), JSON.stringify({ engines, demos: files, results }, null, 2));
   if (failed.length) process.exitCode = 1;
 }
 
