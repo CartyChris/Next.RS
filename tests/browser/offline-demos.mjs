@@ -4,6 +4,7 @@
 // Usage:
 //   node tests/browser/offline-demos.mjs [demos dir] [artifacts dir]
 //   node tests/browser/offline-demos.mjs --self-test-corrupt <ai-harness.html>   (no browser needed)
+//   node tests/browser/offline-demos.mjs --self-test-csp <pack-lazy.html>   (no browser needed)
 //   node tests/browser/offline-demos.mjs --linux-lab <linux-lab.html> [artifacts dir]   (Chromium only:
 //     Boot, wait <= 120 s for the shell prompt, echo a random CHALLENGE, Stop; writes linux-transcript.txt)
 //
@@ -117,6 +118,28 @@ export function unpack(html) {
   throw new Error("no packed __forge_app script and no chunk with an embedded wasm data URL");
 }
 
+// forge pack writes no CSP; its smoke runs under the single-html offline policy (src/build/html.rs
+// offline_csp), pinned to the page's one executable script, so CSP holds for pack's loader too.
+const offlineCsp = (hash) => `default-src 'none'; script-src 'sha256-${hash}' blob: 'wasm-unsafe-eval'; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src data: blob:; base-uri 'none'; form-action 'none'`;
+const CHARSET = '<meta charset="utf-8">';
+export function withOfflineCsp(html) {
+  if (html.includes("Content-Security-Policy")) return html;
+  const app = html.match(APP);
+  assert.ok(app && html.includes(CHARSET), "a packed page with <meta charset> and one __forge_app script");
+  return html.replace(CHARSET, `${CHARSET}<meta http-equiv="Content-Security-Policy" content="${offlineCsp(scriptHash(app[0]))}">`);
+}
+
+async function selfTestCsp(file) {
+  const html = await readFile(file, "utf8");
+  assert.ok(!html.includes("Content-Security-Policy"), "forge pack output has no CSP of its own");
+  const out = withOfflineCsp(html);
+  assert.equal(html.match(/<script type="module"/g)?.length, 1, "one executable script");
+  assert.ok(out.includes(`script-src 'sha256-${scriptHash(out.match(APP)[0])}' blob:`), "CSP pins the __forge_app script");
+  assert.ok(out.indexOf("Content-Security-Policy") < out.indexOf("<script"), "CSP before every script");
+  assert.equal(withOfflineCsp(out), out, "idempotent");
+  console.log(`self-test ok: ${basename(file)} ${html.length} -> ${out.length} chars, offline CSP pinned`);
+}
+
 /** A copy of `html` whose embedded wasm data URL has its magic and a middle span flipped. */
 export function corruptWasm(html) {
   const { js, rebuild } = unpack(html);
@@ -170,10 +193,12 @@ const kindOf = (file) => {
   if (name.startsWith("python-lab")) return "python-lab";
   if (name.startsWith("ai-studio")) return "ai-studio";
   if (name.startsWith("first-human-test")) return "first-human-test";
+  if (name.startsWith("module-worker")) return "module-worker";
+  if (name.startsWith("pack-lazy")) return "pack-lazy";
   return "boot-only";
 };
 
-async function openPage(browser, file, { viewport, clipboardDenied = false, recordBlobs = false }) {
+async function openPage(browser, file, { viewport, clipboardDenied = false, recordBlobs = false, watchCsp = false }) {
   const context = await browser.newContext({ viewport, acceptDownloads: true });
   const blocked = [], errors = [];
   const external = (url) => !/^(file|data|blob):/.test(url);
@@ -201,6 +226,12 @@ async function openPage(browser, file, { viewport, clipboardDenied = false, reco
         if (blob instanceof Blob && blob.type === "text/javascript") window.__forgeBlobs.push(blob);
         return make(blob);
       };
+    });
+  }
+  if (watchCsp) {
+    await context.addInitScript(() => {
+      window.__forgeCsp = [];
+      document.addEventListener("securitypolicyviolation", (e) => window.__forgeCsp.push(`${e.violatedDirective} ${e.blockedURI}`), true);
     });
   }
   const page = await context.newPage();
@@ -389,19 +420,64 @@ async function smokeFirstHuman(ctx, page) {
   });
 }
 
-const SMOKE = { relay: smokeRelay, "beacon-course": smokeCourse, "ai-harness": smokeHarness, "python-lab": smokePython, "ai-studio": smokeStudio, "first-human-test": smokeFirstHuman };
+// tests/browser/fixtures/module-worker: Start lazy-loads py-start.js, which starts py.worker.js as a
+// { type: "module" } worker from blob: (top-level await, lazy import("./heavy.js") per message).
+async function smokeModuleWorker(ctx, page) {
+  await step(ctx, "Start -> module worker from blob: replies; top-level await ran; heavy.js only after import()", async () => {
+    const start = page.locator("#start[data-ready]");
+    await start.waitFor({ timeout: BOOT_MS });
+    const [worker] = await Promise.all([page.waitForEvent("worker", { timeout: 30_000 }), start.click()]);
+    assert.match(worker.url(), /^blob:/, "the worker starts from a blob: URL");
+    await page.waitForFunction(() => (document.getElementById("worker-result")?.textContent ?? "") !== "", null, { timeout: 30_000 });
+    const text = await page.locator("#worker-result").textContent();
+    assert.ok(!text.startsWith("error:"), text);
+    assert.deepEqual(JSON.parse(text), {
+      boot: "booted", doc: "undefined", heavyBefore: 0, heavyAfter: 1, out: "HEAVY_MARKER:ping",
+      tag: "SHARED_MARKER:worker:1", violations: [], page: "SHARED_MARKER:page:1",
+    });
+  });
+}
+
+// tests/browser/fixtures/pack-lazy (forge pack): Load imports heavy.js, whose code is an inert chunk until then.
+async function smokePackLazy(ctx, page) {
+  const state = () => page.evaluate(async () => {
+    const texts = await Promise.all(window.__forgeBlobs.map((b) => b.text()));
+    return { total: texts.length, heavy: texts.filter((t) => t.includes("HEAVY_MARKER")).length, ran: globalThis.__heavyLoaded === true, shown: document.getElementById("pack-result")?.textContent ?? "" };
+  });
+  await step(ctx, "heavy module's marker absent before Load, present after", async () => {
+    await page.locator("#load[data-ready]").waitFor({ timeout: BOOT_MS });
+    const before = await state();
+    assert.ok(before.total > 0, "the loader made module blobs for the entry chunks");
+    assert.equal(before.heavy, 0, "no module holding HEAVY_MARKER before Load");
+    assert.equal(before.ran, false, "heavy.js has not run");
+    assert.equal(before.shown, "");
+    await page.locator("#load").click();
+    await page.waitForFunction(() => (document.getElementById("pack-result")?.textContent ?? "") !== "", null, { timeout: 15_000 });
+    const after = await state();
+    assert.equal(after.shown, "SHARED_MARKER HEAVY_MARKER");
+    assert.equal(after.heavy, 1, `one heavy chunk module after Load (${after.total} blobs)`);
+    assert.equal(after.ran, true);
+  });
+}
+
+const SMOKE = { relay: smokeRelay, "beacon-course": smokeCourse, "ai-harness": smokeHarness, "python-lab": smokePython, "ai-studio": smokeStudio, "first-human-test": smokeFirstHuman, "module-worker": smokeModuleWorker, "pack-lazy": smokePackLazy };
+const CSP_WATCHED = new Set(["module-worker", "pack-lazy"]);
 
 async function runDemo(engine, browser, file, out) {
   const kind = kindOf(file), demo = basename(file, ".html");
   const ctx = { demo, engine };
   for (const [label, viewport] of [["desktop", { width: 1280, height: 800 }], ["mobile", { width: 390, height: 844 }]]) {
-    const run = await openPage(browser, file, { viewport, clipboardDenied: kind === "relay", recordBlobs: kind === "first-human-test" });
+    const run = await openPage(browser, file, { viewport, clipboardDenied: kind === "relay", recordBlobs: kind === "first-human-test" || kind === "pack-lazy", watchCsp: CSP_WATCHED.has(kind) });
     try {
       await step({ demo, engine }, `${label}: boots (#__forge_root has children)`, () => booted(run.page));
       if (label === "desktop" && SMOKE[kind]) await SMOKE[kind](ctx, run.page);
       await run.page.screenshot({ path: join(out, `${demo}-${engine}-${label}.png`), fullPage: false }).catch(() => {});
       record(demo, engine, `${label}: zero blocked external requests`, run.blocked.length ? "FAIL" : "PASS", run.blocked.slice(0, 3).join(" "));
       record(demo, engine, `${label}: no console errors`, run.errors.length ? "FAIL" : "PASS", run.errors.slice(0, 2).join(" | "));
+      if (CSP_WATCHED.has(kind)) {
+        const csp = await run.page.evaluate(() => window.__forgeCsp).catch((e) => [`unreadable: ${e}`]);
+        record(demo, engine, `${label}: no CSP violations`, csp.length ? "FAIL" : "PASS", csp.slice(0, 2).join(" | "));
+      }
     } finally {
       await run.context.close();
     }
@@ -498,6 +574,7 @@ async function linuxLab(file, out) {
 
 async function main() {
   if (process.argv[2] === "--linux-lab") return linuxLab(resolve(process.argv[3]), resolve(process.argv[4] ?? process.env.FORGE_BROWSER_ARTIFACTS ?? join(root, ".forge/browser-linux-lab")));
+  if (process.argv[2] === "--self-test-csp") return selfTestCsp(resolve(process.argv[3] ?? join(DEFAULT_DEMOS, "pack-lazy.html")));
   if (process.argv[2] === "--self-test-corrupt") return selfTestCorrupt(resolve(process.argv[3] ?? join(DEFAULT_DEMOS, "ai-harness.html")));
   const demos = resolve(process.argv[2] ?? DEFAULT_DEMOS);
   const out = resolve(process.argv[3] ?? process.env.FORGE_BROWSER_ARTIFACTS ?? join(root, ".forge/browser-offline-demos"));
@@ -518,7 +595,8 @@ async function main() {
         // Copy only the HTML: nothing next to it can be loaded by accident.
         const dir = await mkdtemp(join(tmpdir(), "forge-offline-"));
         const file = join(dir, name);
-        await copyFile(join(demos, name), file);
+        if (kindOf(name) === "pack-lazy") await writeFile(file, withOfflineCsp(await readFile(join(demos, name), "utf8")));
+        else await copyFile(join(demos, name), file);
         await runDemo(engine, browser, file, out);
       }
     } finally {
