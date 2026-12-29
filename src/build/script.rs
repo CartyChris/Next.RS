@@ -77,7 +77,7 @@ async fn execute(project: &Project, entry: String) -> Result<Outcome> {
 pub async fn run(project: &Project, file: &Path) -> Result<Option<String>> {
     let file = file.canonicalize().with_context(|| format!("{} not found", file.display()))?;
     let entry = format!(
-        r#"{PRELUDE}globalThis.__forge_dispatch = (id) => {{
+        r#"{PRELUDE}host.serve((id) => {{
   host.head(id, JSON.stringify({{ status: 200, headers: [] }}));
   (async () => {{
     const mod = await import({});
@@ -85,7 +85,7 @@ pub async fn run(project: &Project, file: &Path) -> Result<Option<String>> {
     if (value !== undefined && typeof value !== "string") value = JSON.stringify(value, null, 2);
     return {{ ok: true, value }};
   }})().catch(failure).then((outcome) => finish(id, outcome));
-}};
+}});
 "#,
         import_path(&file)
     );
@@ -160,13 +160,13 @@ pub async fn test(project: &Project, files: &[PathBuf]) -> Result<Vec<TestResult
     }
     let entry = format!(
         r#"{PRELUDE}import {{ __run }} from "forge:test";
-globalThis.__forge_dispatch = (id) => {{
+host.serve((id) => {{
   host.head(id, JSON.stringify({{ status: 200, headers: [] }}));
   (async () => {{
     const tests = [];
 {body}    return {{ ok: true, tests }};
   }})().catch(failure).then((outcome) => finish(id, outcome));
-}};
+}});
 "#
     );
     let outcome = execute(project, entry).await?;

@@ -328,7 +328,16 @@ pub fn capability_uses(file: &str, source: &str) -> Result<std::collections::BTr
     Ok(uses.0)
 }
 
+const CAPABILITY_SUMMARY: &str = "server.capabilities: uses ";
+
+/// Whether a [`capability_report`] line is the summary: a note, not a warning. Only the lines
+/// about undeclared families are warnings.
+pub fn is_capability_summary(line: &str) -> bool {
+    line.starts_with(CAPABILITY_SUMMARY)
+}
+
 /// `server.capabilities`: what app code appears to use against what it declares (best effort).
+/// The first line is the summary ([`is_capability_summary`]), then one per undeclared family.
 pub fn capability_report(project: &crate::config::Project) -> Result<Vec<String>> {
     let Some(declared) = &project.config.server.capabilities else { return Ok(Vec::new()) };
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -366,7 +375,7 @@ pub fn capability_report(project: &crate::config::Project) -> Result<Vec<String>
         if v.is_empty() { "nothing".to_string() } else { v.join(", ") }
     };
     let mut out = vec![format!(
-        "server.capabilities: uses {}; declares {}",
+        "{CAPABILITY_SUMMARY}{}; declares {}",
         list(&mut first.keys().copied()),
         list(&mut declared.iter().copied())
     )];

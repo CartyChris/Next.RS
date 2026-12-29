@@ -447,6 +447,8 @@ struct Hooks {
     peek: Persistent<Function<'static>>,
     run: Persistent<Function<'static>>,
     forget: Persistent<Function<'static>>,
+    /// `(kind, …)`: the dispatch, abort and socket handlers the runtime registered.
+    entry: Persistent<Function<'static>>,
 }
 
 struct Engine {
@@ -567,6 +569,7 @@ impl Engine {
                 peek: take("__forge_tick")?,
                 run: take("__forge_run")?,
                 forget: take("__forge_forget")?,
+                entry: take("__forge_entry")?,
             };
             let p = match &compiled {
                 None => Module::evaluate(ctx.clone(), "forge:server", shared.code.as_bytes())
@@ -606,7 +609,10 @@ impl Engine {
             }
         }
         drop(promise);
-        let ok = engine.ctx.with(|ctx| ctx.globals().get::<_, Function>("__forge_dispatch").is_ok());
+        let entry = engine.hooks.entry.clone();
+        let ok = engine.ctx.with(|ctx| {
+            entry.restore(&ctx).and_then(|f| f.call::<_, bool>(("ready",))).map_err(|e| describe(&ctx, e))
+        })?;
         if !ok {
             return Err("server bundle did not register a request handler".into());
         }
@@ -793,9 +799,10 @@ impl Engine {
                     return Ok(()); // already finished
                 }
                 self.st.finish(id);
-                self.window(Owner::Request(id), |ctx, _| {
-                    let f: Function = ctx.globals().get("__forge_abort").map_err(|e| describe(&ctx, e))?;
-                    f.call::<_, ()>((id as f64,)).map_err(|e| describe(&ctx, e))
+                let entry = self.hooks.entry.clone();
+                self.window(Owner::Request(id), move |ctx, _| {
+                    let f = entry.restore(&ctx).map_err(|e| describe(&ctx, e))?;
+                    f.call::<_, ()>(("abort", id as f64)).map_err(|e| describe(&ctx, e))
                 })?
             }
             Job::Socket(job) => {
@@ -804,8 +811,9 @@ impl Engine {
                     SocketJob::Message { sid, .. } => ("message", *sid),
                     SocketJob::Close { sid, .. } => ("close", *sid),
                 };
-                let result = self.window(Owner::Unowned, |ctx, _| {
-                    let f: Function = ctx.globals().get("__forge_socket").map_err(|e| describe(&ctx, e))?;
+                let entry = self.hooks.entry.clone();
+                let result = self.window(Owner::Unowned, move |ctx, _| {
+                    let f = entry.restore(&ctx).map_err(|e| describe(&ctx, e))?;
                     let text = |s: &str| rquickjs::String::from_str(ctx.clone(), s).map(|s| s.into_value());
                     let (a, b): (rquickjs::Result<Value>, rquickjs::Result<Value>) = match &job {
                         SocketJob::Open { request, .. } => (text(request), Ok(Value::new_undefined(ctx.clone()))),
@@ -821,7 +829,7 @@ impl Engine {
                         }
                     };
                     let (a, b) = (a.map_err(|e| describe(&ctx, e))?, b.map_err(|e| describe(&ctx, e))?);
-                    f.call::<_, ()>((kind, sid as f64, a, b)).map_err(|e| describe(&ctx, e))
+                    f.call::<_, ()>(("socket", kind, sid as f64, a, b)).map_err(|e| describe(&ctx, e))
                 })?;
                 if let Err(e) = result {
                     eprintln!("[forge] socket {kind} failed: {e}");
@@ -852,13 +860,14 @@ impl Engine {
         }
         self.st.requests.borrow_mut().insert(id, sink);
         self.st.inflight.fetch_add(1, Ordering::AcqRel);
-        let result = self.window(Owner::Request(id), |ctx, _| {
-            let f: Function = ctx.globals().get("__forge_dispatch").map_err(|e| describe(&ctx, e))?;
+        let entry = self.hooks.entry.clone();
+        let result = self.window(Owner::Request(id), move |ctx, _| {
+            let f = entry.restore(&ctx).map_err(|e| describe(&ctx, e))?;
             let body: Value = match body {
                 Some(b) => TypedArray::<u8>::new(ctx.clone(), b.to_vec()).map_err(|e| describe(&ctx, e))?.into_value(),
                 None => Value::new_null(ctx.clone()),
             };
-            f.call::<_, ()>((id as f64, request, body)).map_err(|e| describe(&ctx, e))
+            f.call::<_, ()>(("dispatch", id as f64, request, body)).map_err(|e| describe(&ctx, e))
         })?;
         if let Err(e) = result {
             eprintln!("[forge] dispatch failed: {e}");

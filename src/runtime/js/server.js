@@ -1,9 +1,11 @@
 // Server runtime: bundled with the app, driven by the Rust host.
 //
 // Requests (per id): head(json) → write(chunk)* | pipe(handle) → end().
-// Aborts: Rust calls __forge_abort(id) when the client left or the request timed out;
+// Entry points, registered once with host.serve (never globals: app code cannot reach them):
+// dispatch(id, json, body) per request.
+// Aborts: Rust calls abort(id) when the client left or the request timed out;
 //         the request's AbortSignal (ctx.signal, request.signal, React's render) fires.
-// Sockets: Rust calls __forge_socket("open" | "message" | "close", sid, a, b).
+// Sockets: Rust calls socket("open" | "message" | "close", sid, a, b).
 //          Every socket for one URL path lives on the same worker, so a route's
 //          module-level state is a consistent room.
 import { host } from "./host-ref.js";
@@ -13,12 +15,35 @@ rt.server = true;
 
 // Captured at load, before any request runs: app code that later patches these globals or
 // built-ins does not see other requests go by.
-const { MapGet, MapSet, MapDelete, JSONParse, JSONStringify } = host.intrinsics;
-const { Request, Response, URL, AbortController } = globalThis;
+const { MapGet, MapSet, MapDelete, JSONParse, JSONStringify, ObjectDefineProperty, replaceAll } = host.intrinsics;
+const { isBytes, isResponse, responseJson, headerPairs, searchOf, streamReader, cancelStream } = host.intrinsics;
+const { Request, URL, AbortController } = globalThis;
+const logError = globalThis.console.error;
 
-const escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const ESCAPES = { __proto__: null, "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
+const escapeHtml = (s) => {
+  s = String(s);
+  let out = "";
+  for (let i = 0; i < s.length; i++) out += ESCAPES[s[i]] ?? s[i];
+  return out;
+};
 // JSON that is safe inside a <script> element.
-const scriptJson = (value) => JSONStringify(value).replace(/</g, "\\u003c");
+const scriptJson = (value) => replaceAll(JSONStringify(value), "<", "\\u003c");
+// Write a body (string, bytes, a runtime stream or another async iterable) chunk by chunk.
+const writeAll = async (out, body) => {
+  if (typeof body === "string" || isBytes(body)) return out.write(body);
+  const read = streamReader(body);
+  if (!read) {
+    for await (const chunk of body) await out.write(chunk);
+    return;
+  }
+  try {
+    for (let r = await read(); !r.done; r = await read()) await out.write(r.value);
+  } catch (e) {
+    cancelStream(body, e).catch(() => {});
+    throw e;
+  }
+};
 const env = new Proxy({}, { get: (_, key) => (typeof key === "string" ? host.env(key) : undefined) });
 const closed = () => Object.assign(new Error("client disconnected"), { __forge: "closed" });
 const encode = (m) => (typeof m === "string" || m instanceof Uint8Array ? m : JSONStringify(m));
@@ -38,7 +63,7 @@ export function createServer({ routes, apis, notFound, renderers, dev, links = "
     const url = new URL(req.url);
     const request = new Request(req.url, { method: req.method, headers: req.headers, body: body ?? null, signal });
     // The TCP peer's IP (API and socket routes); null when unknown. Forwarded headers are never consulted.
-    Object.defineProperty(request, "remoteAddress", { value: req.remoteAddress ?? null, enumerable: true });
+    ObjectDefineProperty(request, "remoteAddress", { value: req.remoteAddress ?? null, enumerable: true });
     return { params: req.params, url, searchParams: url.searchParams, request, signal, env };
   };
 
@@ -67,14 +92,13 @@ export function createServer({ routes, apis, notFound, renderers, dev, links = "
     const ssr = !!route.mod;
     const boot = scriptJson({ schemaVersion: 1, route: route.id, params, data: res.data, pathname: req.pathname, ssr });
     if (!ssr) return out.head({ status, page: { meta: {}, boot, route: route.id, ssr } });
-    const search = new URL(req.url).search;
+    const search = searchOf(req.url);
     const state = { route: route.id, kind: route.kind, params, data: res.data, pathname: req.pathname, search, mod: route.mod };
     const meta = resolveMeta([...route.mod.layouts, route.mod.page], state);
     // Render the shell first: if it throws we can still answer with a clean 500.
     const body = await renderers[route.kind](state, { nonce: req.nonce, stream: req.stream, signal });
     out.head({ status, page: { meta, boot, route: route.id, ssr } });
-    if (typeof body === "string") await out.write(body);
-    else for await (const chunk of body) await out.write(chunk);
+    await writeAll(out, body);
   }
 
   async function data(req, out, signal) {
@@ -93,12 +117,12 @@ export function createServer({ routes, apis, notFound, renderers, dev, links = "
     }
     const ctx = context(req, signal, body);
     let res = await handler(ctx.request, ctx);
-    if (!(res instanceof Response)) res = Response.json(res ?? null);
-    out.head({ status: res.status, headers: [...res.headers] });
+    if (!isResponse(res)) res = responseJson(res ?? null);
+    out.head({ status: res.status, headers: headerPairs(res.headers) ?? [...res.headers] });
     const b = res._body;
     if (b == null) return;
-    if (typeof b === "string" || b instanceof Uint8Array) await out.write(b);
-    else if (!out.pipe(b)) for await (const chunk of b) await out.write(chunk); // untouched upstream body: Rust streams it directly
+    // An untouched upstream body: Rust streams it directly.
+    if (typeof b === "string" || isBytes(b) || !out.pipe(b)) await writeAll(out, b);
   }
 
   // Prerender support: the concrete params a dynamic route should be built for.
@@ -111,13 +135,13 @@ export function createServer({ routes, apis, notFound, renderers, dev, links = "
   const kinds = { page, data, api, paths };
   const controllers = new Map();
 
-  globalThis.__forge_abort = (id) => {
+  const abort = (id) => {
     const c = MapGet(controllers, id);
     MapDelete(controllers, id);
     c?.abort(Object.assign(new Error("request aborted: client disconnected or timed out"), { name: "AbortError" }));
   };
 
-  globalThis.__forge_dispatch = (id, json, body) => {
+  const dispatch = (id, json, body) => {
     let sent = false;
     const controller = new AbortController();
     MapSet(controllers, id, controller);
@@ -139,7 +163,7 @@ export function createServer({ routes, apis, notFound, renderers, dev, links = "
         // A request that ran out of heap answers 500, then the worker is rebuilt.
         if (e?.name === "InternalError" && e?.message === "out of memory") host.oom();
         if (e?.__forge === "closed" || controller.signal.aborted) return;
-        console.error(e);
+        logError(e);
         if (!sent) {
           const detail = dev ? `${e?.name ?? "Error"}: ${e?.message ?? e}\n${e?.stack ?? ""}` : "Internal Server Error";
           out.head({ status: 500, headers: [["content-type", "text/html; charset=utf-8"]] });
@@ -171,11 +195,11 @@ export function createServer({ routes, apis, notFound, renderers, dev, links = "
     }
   };
   const fail = (ws, e) => {
-    console.error(e);
+    logError(e);
     host.wsClose(ws.id, 1011, dev ? String(e?.message ?? e).slice(0, 120) : "server error");
   };
 
-  globalThis.__forge_socket = (kind, sid, a, b) => {
+  const socket = (kind, sid, a, b) => {
     if (kind === "open") {
       const req = JSONParse(a);
       const handlers = MapGet(apiById, req.route)?.mod.socket;
@@ -205,4 +229,6 @@ export function createServer({ routes, apis, notFound, renderers, dev, links = "
       if (s) guard(s.ws, () => s.handlers.close?.(s.ws, a, b));
     }
   };
+
+  host.serve(dispatch, abort, socket);
 }

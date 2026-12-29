@@ -20,22 +20,91 @@
   const ArrayFilter = uncurry(Array.prototype.filter);
   const ArrayIncludes = uncurry(Array.prototype.includes);
   const ArrayMap = uncurry(Array.prototype.map);
+  const ArrayJoin = uncurry(Array.prototype.join);
+  const ArrayShift = uncurry(Array.prototype.shift);
+  const ArraySplice = uncurry(Array.prototype.splice);
+  const ArrayFind = uncurry(Array.prototype.find);
+  const ArrayFindIndex = uncurry(Array.prototype.findIndex);
+  const ArraySome = uncurry(Array.prototype.some);
+  const ArraySort = uncurry(Array.prototype.sort);
+  const ArrayIsArray = Array.isArray;
+  const StringIndexOf = uncurry(String.prototype.indexOf);
+  const StringSlice = uncurry(String.prototype.slice);
+  const StringToLowerCase = uncurry(String.prototype.toLowerCase);
+  const StringToUpperCase = uncurry(String.prototype.toUpperCase);
+  const BytesSet = uncurry(Object.getPrototypeOf(Uint8Array.prototype).set);
+  const typedArrayTag = uncurry(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag).get);
+  const isBytes = (v) => typedArrayTag(v) === "Uint8Array";
+  const isView = ArrayBuffer.isView;
+  const ObjectEntries = Object.entries;
+  const ObjectDefineProperty = Object.defineProperty;
+  const decodeURIComponent = g.decodeURIComponent;
+  const encodeURIComponent = g.encodeURIComponent;
   const PromiseThen = uncurry(g.Promise.prototype.then);
   const JSONParse = JSON.parse;
   const JSONStringify = JSON.stringify;
+  // `s` with every `from` replaced by `to`, without String/RegExp methods app code can patch.
+  const replaceAll = (s, from, to) => {
+    let out = "", at = 0, i;
+    while ((i = StringIndexOf(s, from, at)) >= 0) {
+      out += StringSlice(s, at, i) + to;
+      at = i + from.length;
+    }
+    return out + StringSlice(s, at);
+  };
+  // Every `await` and `then` looks these up: locked, so app code cannot watch other requests'
+  // promises settle by replacing them.
+  for (const [o, k] of [[g.Promise.prototype, "then"], [g.Promise.prototype, "constructor"], [g.Promise, Symbol.species]]) {
+    const d = Object.getOwnPropertyDescriptor(o, k);
+    if ("value" in d) d.writable = false;
+    d.configurable = false;
+    ObjectDefineProperty(o, k, d);
+  }
+
+  // The entry points Rust calls (dispatch, abort, socket). The server runtime registers them
+  // once through `host.serve`; Rust reaches them only through `__forge_entry`, which it takes
+  // off the global object before the bundle runs, so app code can neither see nor wrap them.
+  let entry = null;
+  const serve = (dispatch, abort, socket) => {
+    if (entry) throw new TypeError("forge: the request handler is already registered");
+    entry = { __proto__: null, dispatch, abort, socket };
+  };
+  g.__forge_entry = (kind, a, b, c, d) => {
+    if (kind === "ready") return entry !== null && typeof entry.dispatch === "function";
+    const f = entry?.[kind];
+    if (typeof f === "function") f(a, b, c, d);
+  };
 
   // The server runtime claims the raw ops exactly once; app code never sees them.
   g.__forge_take_host = () => {
     delete g.__forge_take_host;
     host.op = op;
+    host.serve = serve;
     host.pipeBody = pipeBody;
-    host.intrinsics = { MapGet, MapSet, MapDelete, JSONParse, JSONStringify };
+    host.intrinsics = {
+      MapGet,
+      MapSet,
+      MapDelete,
+      JSONParse,
+      JSONStringify,
+      ObjectDefineProperty,
+      replaceAll,
+      isBytes,
+      isResponse,
+      responseJson,
+      headerPairs,
+      searchOf,
+      streamReader,
+      cancelStream,
+    };
     return host;
   };
 
   // ---- async ops: Rust resolves them by id --------------------------------
   // Captured now: app code that replaces the global cannot see or steer op promises.
   const Promise = g.Promise;
+  const PromiseResolve = Promise.resolve.bind(Promise);
+  const PromiseReject = Promise.reject.bind(Promise);
   const pending = new Map();
   let opSeq = 0;
   // `start` registers the op in Rust and throws if the host refuses it (capabilities).
@@ -52,7 +121,7 @@
     host.cancel(id);
     p[1](reason);
   };
-  // Rust takes these four off the global object before the server bundle runs.
+  // Rust takes these (and `__forge_entry`) off the global object before the server bundle runs.
   g.__forge_resolve = (id, ok, value) => {
     const p = MapGet(pending, id);
     if (!p) return;
@@ -164,7 +233,7 @@
       return String(v);
     }
   };
-  const log = (level) => (...args) => host.log(level, args.map(show).join(" "));
+  const log = (level) => (...args) => host.log(level, ArrayJoin(ArrayMap(args, show), " "));
   g.console = { log: log(0), info: log(0), debug: log(0), warn: log(1), error: log(2), trace: log(0) };
   // FORGE_SEED: the wall clock starts at a fixed epoch and advances in real time.
   const epoch = host.epoch();
@@ -180,21 +249,23 @@
   g.performance = { now: () => host.now(), timeOrigin: epoch ?? Date.now() };
   g.crypto = {
     getRandomValues(a) {
-      new Uint8Array(a.buffer, a.byteOffset, a.byteLength).set(host.random(a.byteLength));
+      BytesSet(new Uint8Array(a.buffer, a.byteOffset, a.byteLength), host.random(a.byteLength));
       return a;
     },
+    // Built by hand: the id must not pass through Number/String/Array methods app code can patch.
     randomUUID() {
       const b = host.random(16);
       b[6] = (b[6] & 15) | 64;
       b[8] = (b[8] & 63) | 128;
-      const h = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
-      return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+      const hex = "0123456789abcdef";
+      let h = "";
+      for (let i = 0; i < 16; i++) h += (i === 4 || i === 6 || i === 8 || i === 10 ? "-" : "") + hex[b[i] >> 4] + hex[b[i] & 15];
+      return h;
     },
   };
 
   // ---- text encoding --------------------------------------------------------
-  const view = (v) =>
-    v instanceof Uint8Array ? v : ArrayBuffer.isView(v) ? new Uint8Array(v.buffer, v.byteOffset, v.byteLength) : new Uint8Array(v);
+  const view = (v) => (isBytes(v) ? v : isView(v) ? new Uint8Array(v.buffer, v.byteOffset, v.byteLength) : new Uint8Array(v));
   // Bytes at the end of `b` that start a UTF-8 sequence which is not complete yet.
   const incompleteTail = (b) => {
     for (let i = 1; i <= Math.min(3, b.length); i++) {
@@ -282,82 +353,125 @@
   };
 
   // ---- URL ------------------------------------------------------------------
+  // The runtime parses every request's URL with these, so they use only captured built-ins.
   const dec = (s) => {
     try {
-      return decodeURIComponent(s.replace(/\+/g, " "));
+      return decodeURIComponent(replaceAll(s, "+", " "));
     } catch {
       return s;
     }
   };
-  const enc = (s) => encodeURIComponent(s).replace(/%20/g, "+");
+  const enc = (s) => replaceAll(encodeURIComponent(s), "%20", "+");
+  let paramsString;
   class URLSearchParams {
     #l = [];
+    static {
+      paramsString = (q) => {
+        const l = q.#l;
+        let out = "";
+        for (let i = 0; i < l.length; i++) out += (i ? "&" : "") + enc(l[i][0]) + "=" + enc(l[i][1]);
+        return out;
+      };
+    }
     constructor(init = "") {
       if (typeof init === "string") {
-        for (const part of init.replace(/^\?/, "").split("&")) {
+        const s = init[0] === "?" ? StringSlice(init, 1) : init;
+        for (let at = 0; at <= s.length; ) {
+          let end = StringIndexOf(s, "&", at);
+          if (end < 0) end = s.length;
+          const part = StringSlice(s, at, end);
+          at = end + 1;
           if (!part) continue;
-          const i = part.indexOf("=");
-          this.#l.push(i < 0 ? [dec(part), ""] : [dec(part.slice(0, i)), dec(part.slice(i + 1))]);
+          const i = StringIndexOf(part, "=");
+          ArrayPush(this.#l, i < 0 ? [dec(part), ""] : [dec(StringSlice(part, 0, i)), dec(StringSlice(part, i + 1))]);
         }
       } else if (init) {
-        for (const [k, v] of Symbol.iterator in init ? init : Object.entries(init)) this.#l.push([String(k), String(v)]);
+        for (const [k, v] of Symbol.iterator in init ? init : ObjectEntries(init)) ArrayPush(this.#l, [String(k), String(v)]);
       }
     }
     get size() {
       return this.#l.length;
     }
     append(k, v) {
-      this.#l.push([String(k), String(v)]);
+      ArrayPush(this.#l, [String(k), String(v)]);
     }
     delete(k) {
-      this.#l = this.#l.filter((e) => e[0] !== k);
+      this.#l = ArrayFilter(this.#l, (e) => e[0] !== k);
     }
     get(k) {
-      return this.#l.find((e) => e[0] === k)?.[1] ?? null;
+      return ArrayFind(this.#l, (e) => e[0] === k)?.[1] ?? null;
     }
     getAll(k) {
-      return this.#l.filter((e) => e[0] === k).map((e) => e[1]);
+      return ArrayMap(ArrayFilter(this.#l, (e) => e[0] === k), (e) => e[1]);
     }
     has(k) {
-      return this.#l.some((e) => e[0] === k);
+      return ArraySome(this.#l, (e) => e[0] === k);
     }
     set(k, v) {
-      const i = this.#l.findIndex((e) => e[0] === k);
+      const i = ArrayFindIndex(this.#l, (e) => e[0] === k);
       if (i < 0) return this.append(k, v);
-      this.#l = this.#l.filter((e, j) => j <= i || e[0] !== k);
+      this.#l = ArrayFilter(this.#l, (e, j) => j <= i || e[0] !== k);
       this.#l[i][1] = String(v);
     }
     sort() {
-      this.#l.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      ArraySort(this.#l, (a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
     }
     forEach(fn, self) {
-      for (const [k, v] of this.#l) fn.call(self, v, k, this);
+      const l = ArraySlice(this.#l);
+      for (let i = 0; i < l.length; i++) fn.call(self, l[i][1], l[i][0], this);
     }
     *entries() {
-      yield* this.#l.map((e) => [...e]);
+      const l = ArraySlice(this.#l);
+      for (let i = 0; i < l.length; i++) yield [l[i][0], l[i][1]];
     }
     *keys() {
-      for (const e of this.#l) yield e[0];
+      const l = ArraySlice(this.#l);
+      for (let i = 0; i < l.length; i++) yield l[i][0];
     }
     *values() {
-      for (const e of this.#l) yield e[1];
+      const l = ArraySlice(this.#l);
+      for (let i = 0; i < l.length; i++) yield l[i][1];
     }
     [Symbol.iterator]() {
       return this.entries();
     }
     toString() {
-      return this.#l.map(([k, v]) => `${enc(k)}=${enc(v)}`).join("&");
+      return paramsString(this);
     }
   }
+  // An app may assign its own object to `url.searchParams`: then it is serialized its own way.
+  const queryOf = (q) => {
+    try {
+      return paramsString(q);
+    } catch {
+      return String(q);
+    }
+  };
+  let urlSearch, urlHref;
+  const searchOf = (href) => urlSearch(new URL(href));
   class URL {
     #p;
     #ser; // serialization of the untouched query: the raw query is kept until searchParams changes
+    static {
+      urlSearch = (u) => {
+        const s = queryOf(u.searchParams);
+        if (s === u.#ser) return u.#p[8] === "?" ? "" : u.#p[8];
+        return s ? `?${s}` : "";
+      };
+      urlHref = (u) => {
+        const p = u.#p;
+        const auth = p[2] ? `${p[2]}${p[3] ? `:${p[3]}` : ""}@` : "";
+        const search = urlSearch(u);
+        return p[4] ? `${p[1]}//${auth}${p[4]}${p[7]}${search}${p[9]}` : `${p[1]}${p[7]}${search}${p[9]}`;
+      };
+    }
     constructor(input, base) {
       const p = host.url(String(input), base == null ? undefined : String(base));
       if (!p) throw new TypeError(`Invalid URL: ${input}`);
       this.#p = p;
-      this.searchParams = new URLSearchParams(p[8]);
-      this.#ser = this.searchParams.toString();
+      const q = new URLSearchParams(p[8]);
+      this.searchParams = q;
+      this.#ser = paramsString(q);
     }
     static canParse(input, base) {
       return !!host.url(String(input), base == null ? undefined : String(base));
@@ -384,32 +498,31 @@
       return this.#p[7];
     }
     set pathname(v) {
-      this.#p[7] = String(v).startsWith("/") ? String(v) : `/${v}`;
+      v = String(v);
+      this.#p[7] = v[0] === "/" ? v : `/${v}`;
     }
     get search() {
-      const s = this.searchParams.toString();
-      if (s === this.#ser) return this.#p[8] === "?" ? "" : this.#p[8];
-      return s ? `?${s}` : "";
+      return urlSearch(this);
     }
     set search(v) {
       v = String(v);
-      this.#p[8] = v && !v.startsWith("?") ? `?${v}` : v;
-      this.searchParams = new URLSearchParams(v);
-      this.#ser = this.searchParams.toString();
+      this.#p[8] = v && v[0] !== "?" ? `?${v}` : v;
+      const q = new URLSearchParams(v);
+      this.searchParams = q;
+      this.#ser = paramsString(q);
     }
     get hash() {
       return this.#p[9];
     }
     set hash(v) {
-      this.#p[9] = v && !String(v).startsWith("#") ? `#${v}` : String(v);
+      v = String(v);
+      this.#p[9] = v && v[0] !== "#" ? `#${v}` : v;
     }
     get origin() {
       return this.#p[10];
     }
     get href() {
-      const p = this.#p;
-      const auth = p[2] ? `${p[2]}${p[3] ? `:${p[3]}` : ""}@` : "";
-      return p[4] ? `${p[1]}//${auth}${p[4]}${p[7]}${this.search}${p[9]}` : `${p[1]}${p[7]}${this.search}${p[9]}`;
+      return urlHref(this);
     }
     toString() {
       return this.href;
@@ -462,6 +575,12 @@
   };
 
   // ---- streams (the subset React, fetch and SSE code use) -------------------
+  // Chunks of every request's bodies pass through here: only captured built-ins touch them.
+  const settleAll = (waiters, f) => {
+    const all = ArraySplice(waiters, 0);
+    for (let i = 0; i < all.length; i++) f(all[i]);
+  };
+  let streamReader;
   class ReadableStream {
     #src;
     #q = [];
@@ -475,6 +594,16 @@
     #ctrl;
     _locked = false;
 
+    static {
+      // The runtime's own reader: what `getReader().read` does, without public methods.
+      streamReader = (s) => {
+        if (!(#q in s)) return null;
+        if (s._locked) throw new TypeError("ReadableStream is locked");
+        s._locked = true;
+        return () => s.#read();
+      };
+    }
+
     constructor(src = {}, strategy = {}) {
       this.#src = src;
       this.#hwm = strategy.highWaterMark ?? 1;
@@ -482,22 +611,22 @@
       this.#ctrl = {
         enqueue: (chunk) => {
           if (self.#state) return;
-          const w = self.#waiters.shift();
+          const w = ArrayShift(self.#waiters);
           if (w) w.resolve({ done: false, value: chunk });
-          else self.#q.push(chunk);
+          else ArrayPush(self.#q, chunk);
           self.#pull();
         },
         close: () => {
           if (self.#state) return;
           self.#state = 1;
-          if (!self.#q.length) for (const w of self.#waiters.splice(0)) w.resolve({ done: true, value: undefined });
+          if (!self.#q.length) settleAll(self.#waiters, (w) => w.resolve({ done: true, value: undefined }));
         },
         error: (e) => {
           if (self.#state) return;
           self.#state = 2;
           self.#err = e;
           self.#q = [];
-          for (const w of self.#waiters.splice(0)) w.reject(e);
+          settleAll(self.#waiters, (w) => w.reject(e));
         },
         get desiredSize() {
           return self.#hwm - self.#q.length;
@@ -532,15 +661,15 @@
 
     #read() {
       if (this.#q.length) {
-        const value = this.#q.shift();
-        if (this.#state === 1 && !this.#q.length) for (const w of this.#waiters.splice(0)) w.resolve({ done: true, value: undefined });
+        const value = ArrayShift(this.#q);
+        if (this.#state === 1 && !this.#q.length) settleAll(this.#waiters, (w) => w.resolve({ done: true, value: undefined }));
         this.#pull();
-        return Promise.resolve({ done: false, value });
+        return PromiseResolve({ done: false, value });
       }
-      if (this.#state === 1) return Promise.resolve({ done: true, value: undefined });
-      if (this.#state === 2) return Promise.reject(this.#err);
+      if (this.#state === 1) return PromiseResolve({ done: true, value: undefined });
+      if (this.#state === 2) return PromiseReject(this.#err);
       return new Promise((resolve, reject) => {
-        this.#waiters.push({ resolve, reject });
+        ArrayPush(this.#waiters, { resolve, reject });
         this.#pull();
       });
     }
@@ -552,7 +681,7 @@
       if (this.#state) return Promise.resolve();
       this.#state = 1;
       this.#q = [];
-      for (const w of this.#waiters.splice(0)) w.resolve({ done: true, value: undefined });
+      settleAll(this.#waiters, (w) => w.resolve({ done: true, value: undefined }));
       return Promise.resolve(this.#src.cancel?.(reason));
     }
     getReader() {
@@ -623,6 +752,7 @@
       this.writable = w;
     }
   }
+  const cancelStream = uncurry(ReadableStream.prototype.cancel);
   g.ReadableStream = ReadableStream;
   g.TransformStream = TransformStream;
   g.TextDecoderStream = class TextDecoderStream extends TransformStream {
@@ -639,50 +769,64 @@
   };
 
   // ---- fetch API ------------------------------------------------------------
-  let headerPairs;
+  // Every request's headers and body pass through these classes, so the runtime reaches them
+  // only through the private helpers below, never through methods app code can patch.
+  let headerPairs, hasHeader, setHeader;
+  const lower = (k) => StringToLowerCase(String(k));
   class Headers {
     #l = [];
     static {
-      // Read without the (patchable) public iterator.
-      headerPairs = (h) => ArrayMap(h.#l, (e) => [e[0], e[1]]);
+      // null when `h` is not a Headers (an app may assign its own object).
+      headerPairs = (h) => (h !== null && typeof h === "object" && #l in h ? ArrayMap(h.#l, (e) => [e[0], e[1]]) : null);
+      hasHeader = (h, k) => ArraySome(h.#l, (e) => e[0] === k);
+      setHeader = (h, k, v) => {
+        h.#l = ArrayFilter(h.#l, (e) => e[0] !== k);
+        ArrayPush(h.#l, [k, String(v)]);
+      };
     }
     constructor(init) {
       if (!init) return;
-      for (const [k, v] of Symbol.iterator in init ? init : Object.entries(init)) this.append(k, v);
+      const add = (e) => ArrayPush(this.#l, [lower(e[0]), String(e[1])]);
+      const pairs = headerPairs(init) ?? (ArrayIsArray(init) ? init : Symbol.iterator in init ? null : ObjectEntries(init));
+      if (!pairs) for (const e of init) add(ArrayIsArray(e) ? e : [...e]);
+      else for (let i = 0; i < pairs.length; i++) add(ArrayIsArray(pairs[i]) ? pairs[i] : [...pairs[i]]);
     }
     append(k, v) {
-      this.#l.push([String(k).toLowerCase(), String(v)]);
+      ArrayPush(this.#l, [lower(k), String(v)]);
     }
     delete(k) {
-      k = String(k).toLowerCase();
-      this.#l = this.#l.filter((e) => e[0] !== k);
+      k = lower(k);
+      this.#l = ArrayFilter(this.#l, (e) => e[0] !== k);
     }
     set(k, v) {
-      this.delete(k);
-      this.append(k, v);
+      setHeader(this, lower(k), v);
     }
     get(k) {
-      k = String(k).toLowerCase();
-      const v = this.#l.filter((e) => e[0] === k).map((e) => e[1]);
-      return v.length ? v.join(", ") : null;
+      k = lower(k);
+      const v = ArrayMap(ArrayFilter(this.#l, (e) => e[0] === k), (e) => e[1]);
+      return v.length ? ArrayJoin(v, ", ") : null;
     }
     has(k) {
-      return this.get(k) !== null;
+      return hasHeader(this, lower(k));
     }
     getSetCookie() {
-      return this.#l.filter((e) => e[0] === "set-cookie").map((e) => e[1]);
+      return ArrayMap(ArrayFilter(this.#l, (e) => e[0] === "set-cookie"), (e) => e[1]);
     }
     forEach(fn, self) {
-      for (const [k, v] of this.#l) fn.call(self, v, k, this);
+      const l = ArraySlice(this.#l);
+      for (let i = 0; i < l.length; i++) fn.call(self, l[i][1], l[i][0], this);
     }
     *entries() {
-      yield* this.#l.map((e) => [...e]);
+      const l = ArraySlice(this.#l);
+      for (let i = 0; i < l.length; i++) yield [l[i][0], l[i][1]];
     }
     *keys() {
-      for (const e of this.#l) yield e[0];
+      const l = ArraySlice(this.#l);
+      for (let i = 0; i < l.length; i++) yield l[i][0];
     }
     *values() {
-      for (const e of this.#l) yield e[1];
+      const l = ArraySlice(this.#l);
+      for (let i = 0; i < l.length; i++) yield l[i][1];
     }
     [Symbol.iterator]() {
       return this.entries();
@@ -691,29 +835,33 @@
 
   // Internal body forms: null | string | Uint8Array | ReadableStream.
   const toBody = (body, headers) => {
-    const type = (t) => headers.has("content-type") || headers.set("content-type", t);
+    const type = (t) => hasHeader(headers, "content-type") || setHeader(headers, "content-type", t);
     if (body == null) return null;
     if (typeof body === "string") return type("text/plain;charset=UTF-8"), body;
+    if (isBytes(body)) return body;
     if (body instanceof URLSearchParams) return type("application/x-www-form-urlencoded;charset=UTF-8"), body.toString();
     if (body instanceof ReadableStream) return body;
-    if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return view(body);
+    if (body instanceof ArrayBuffer || isView(body)) return view(body);
     if (body[Symbol.asyncIterator] || body[Symbol.iterator]) return ReadableStream.from(body);
     throw new TypeError("unsupported body type");
   };
   const collect = async (body) => {
     if (body == null) return new Uint8Array(0);
     if (typeof body === "string") return host.encode(body);
-    if (body instanceof Uint8Array) return body;
+    if (isBytes(body)) return body;
     const parts = [];
     let size = 0;
-    for await (const chunk of body) {
+    const read = streamReader(body);
+    const add = (chunk) => {
       const b = typeof chunk === "string" ? host.encode(chunk) : view(chunk);
-      parts.push(b);
+      ArrayPush(parts, b);
       size += b.length;
-    }
+    };
+    if (read) for (let r = await read(); !r.done; r = await read()) add(r.value);
+    else for await (const chunk of body) add(chunk);
     const out = new Uint8Array(size);
     let at = 0;
-    for (const p of parts) out.set(p, at), (at += p.length);
+    for (let i = 0; i < parts.length; i++) BytesSet(out, parts[i], at), (at += parts[i].length);
     return out;
   };
   class Body {
@@ -740,7 +888,12 @@
       return JSONParse(await this.text());
     }
   }
+  let isResponse;
   class Response extends Body {
+    #response;
+    static {
+      isResponse = (x) => x !== null && typeof x === "object" && #response in x;
+    }
     constructor(body = null, init = {}) {
       super();
       this.status = init.status ?? 200;
@@ -758,19 +911,25 @@
     }
     static json(data, init = {}) {
       const headers = new Headers(init.headers);
-      if (!headers.has("content-type")) headers.set("content-type", "application/json; charset=utf-8");
+      if (!hasHeader(headers, "content-type")) setHeader(headers, "content-type", "application/json; charset=utf-8");
       return new Response(JSONStringify(data), { ...init, headers });
     }
     static redirect(url, status = 302) {
       return new Response(null, { status, headers: { location: String(url) } });
     }
   }
+  const responseJson = Response.json;
+  let isRequest;
   class Request extends Body {
+    #request;
+    static {
+      isRequest = (x) => x !== null && typeof x === "object" && #request in x;
+    }
     constructor(input, init = {}) {
       super();
-      const from = input instanceof Request ? input : null;
+      const from = isRequest(input) ? input : null;
       this.url = from ? from.url : String(input);
-      this.method = String(init.method ?? from?.method ?? "GET").toUpperCase();
+      this.method = StringToUpperCase(String(init.method ?? from?.method ?? "GET"));
       this.headers = new Headers(init.headers ?? from?.headers);
       this.signal = init.signal ?? from?.signal ?? null;
       this._body = toBody(init.body ?? from?._body ?? null, this.headers);
@@ -795,7 +954,7 @@
     const signal = req.signal;
     signal?.throwIfAborted();
     const body = req._body == null ? null : await collect(req._body);
-    const meta = JSONStringify({ url: new URL(req.url).href, method: req.method, headers: headerPairs(req.headers) });
+    const meta = JSONStringify({ url: urlHref(new URL(req.url)), method: req.method, headers: headerPairs(req.headers) });
     let opId;
     const pendingResponse = op((o) => {
       opId = o;

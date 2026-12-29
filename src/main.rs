@@ -687,7 +687,11 @@ async fn run(cli: Cli) -> Result<()> {
             let project = Project::load(&root, Target::Server, Mode::Prod)?;
             let (plan, warnings) = build::check(&project).await?;
             for w in &warnings {
-                eprintln!("warn: {w}");
+                if build::analyze::is_capability_summary(w) {
+                    println!("{w}");
+                } else {
+                    eprintln!("warn: {w}");
+                }
             }
             println!("Routes:");
             print_routes(&plan.routes, plan.not_found.as_ref());

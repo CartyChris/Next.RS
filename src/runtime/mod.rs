@@ -762,8 +762,6 @@ mod tests {
     /// A raw server bundle: `kind` picks a handler, the reply is its return value as text.
     const BUNDLE: &str = r#"
 const host = globalThis.__forge_take_host();
-globalThis.__forge_abort = () => {};
-globalThis.__forge_socket = () => {};
 const handlers = {
   cycles() {
     for (let i = 0; i < 10000; i++) clearTimeout(setTimeout(() => {}, 60000));
@@ -778,12 +776,12 @@ const handlers = {
   cache: () => String(host.cacheGet("k") ?? null),
   panic: () => host.panic(),
 };
-globalThis.__forge_dispatch = (id, json) => {
+host.serve((id, json) => {
   const { kind } = JSON.parse(json);
   host.head(id, JSON.stringify({ status: 200 }));
   host.write(id, String(handlers[kind]()));
   host.end(id);
-};
+});
 setInterval(() => {}, 1000);
 "#;
 
@@ -887,8 +885,6 @@ setInterval(() => {}, 1000);
     #[cfg(feature = "fetch")]
     const OWNERS: &str = r#"
 const host = globalThis.__forge_take_host();
-globalThis.__forge_abort = () => {};
-globalThis.__forge_socket = () => {};
 let victim = null;
 const meta = JSON.stringify({ url: "https://api.test/x", method: "GET", headers: [] });
 const text = (b) => (b == null ? "null" : host.decode(b));
@@ -915,7 +911,7 @@ const handlers = {
     return null;
   },
 };
-globalThis.__forge_dispatch = (id, json) => {
+host.serve((id, json) => {
   (async () => {
     const out = await handlers[JSON.parse(json).kind](id);
     if (out !== null) {
@@ -924,7 +920,7 @@ globalThis.__forge_dispatch = (id, json) => {
     }
     host.end(id);
   })();
-};
+});
 "#;
 
     #[cfg(feature = "fetch")]

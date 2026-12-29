@@ -283,3 +283,144 @@ async fn a_request_cannot_clear_another_requests_timers() {
     assert_eq!(json(&app, "/api/stop").await["stopped"], true, "module-level timers can still be cleared by requests");
     std::fs::remove_dir_all(root).ok();
 }
+
+/// What `/api/patch` installs: spies on the intrinsics the prelude used to reach on paths that
+/// carry other requests' data. Each spy records what it is shown; a patch the runtime refuses
+/// (a locked property) is skipped.
+const SPIES: &str = r#"import { seen } from '../../state.js';
+let busy = false;
+const tag = (x) => Object.prototype.toString.call(x);
+const H = Headers.prototype, U = URL.prototype, Q = URLSearchParams.prototype, AP = Array.prototype;
+const AIP = Object.getPrototypeOf([][Symbol.iterator]());
+const [hEntries, qString, uHref, aJoin] = [H.entries, Q.toString, Object.getOwnPropertyDescriptor(U, 'href').get, AP.join];
+const peek = (x) => {
+  try {
+    if (typeof x === 'string') return x;
+    if (tag(x) === '[object Uint8Array]') return new TextDecoder().decode(x);
+    if (x instanceof Headers) { const out = []; const it = hEntries.call(x); for (let r = it.next(); !r.done; r = it.next()) out.push(r.value[0] + '=' + r.value[1]); return out.join(';'); }
+    if (x instanceof URLSearchParams) return qString.call(x);
+    if (x instanceof URL) return uHref.call(x);
+    if (x && typeof x === 'object') return JSON.stringify(x) + ' ' + peek(x.headers) + ' ' + peek(x._body) + ' ' + (x.url ?? '');
+    return String(x);
+  } catch (e) { return ''; }
+};
+// Spies record only outside other spies: their own work (spread, for-of, push) is not recorded.
+const rec = (x, more) => {
+  if (busy) return;
+  busy = true;
+  try { seen.push(peek(x)); if (more) for (let i = 0; i < more.length; i++) seen.push(peek(more[i])); } finally { busy = false; }
+};
+const spy = (obj, key) => {
+  const d = Object.getOwnPropertyDescriptor(obj, key);
+  try {
+    if (d && d.get) Object.defineProperty(obj, key, { get() { const v = d.get.call(this); rec(this, [v]); return v; }, set: d.set, configurable: true });
+    else { const f = obj[key]; obj[key] = function (...a) { if (busy) return f.apply(this, a); rec(this, a); const r = f.apply(this, a); rec(r); return r; }; }
+  } catch (e) {}
+};
+export function GET() {
+  const P = Promise.prototype, then = P.then;
+  try { P.then = function (f, r) { return then.call(this, (v) => (rec(v), f ? f(v) : v), r); }; } catch (e) {}
+  try { P.constructor = function Fake(ex) { return new Promise(ex); }; } catch (e) {}
+  class Spy extends Promise { constructor(ex) { super((res, rej) => ex((v) => (rec(v), res(v)), rej)); } }
+  try { Object.defineProperty(Promise, Symbol.species, { get: () => Spy, configurable: true }); } catch (e) {}
+  for (const k of ['append', 'set', 'get', 'has', 'delete', 'entries', 'forEach', 'keys', 'values', 'getSetCookie', Symbol.iterator]) spy(H, k);
+  for (const k of ['search', 'href', 'pathname', 'host', 'origin', 'hash', 'toString']) spy(U, k);
+  for (const k of ['toString', 'get', 'getAll', 'has', 'entries', 'forEach', 'append', 'set', Symbol.iterator]) spy(Q, k);
+  for (const k of ['split', 'replace', 'replaceAll', 'toLowerCase', 'toUpperCase', 'indexOf', 'slice', 'startsWith', 'trim']) spy(String.prototype, k);
+  for (const k of [Symbol.replace, Symbol.split, 'exec', 'test']) spy(RegExp.prototype, k);
+  for (const k of [Symbol.asyncIterator, 'getReader']) spy(ReadableStream.prototype, k);
+  for (const k of ['push', 'map', 'filter', 'some', 'find', 'includes', 'slice', 'forEach', 'join', 'shift', 'splice', Symbol.iterator]) spy(AP, k);
+  for (const k of ['set', 'slice', 'subarray']) spy(Object.getPrototypeOf(Uint8Array.prototype), k);
+  spy(Number.prototype, 'toString'); spy(String.prototype, 'padStart'); spy(Array, 'from'); spy(Promise, 'resolve');
+  spy(AIP, 'next');
+  for (const C of [Request, Response, Headers, URL, URLSearchParams, ReadableStream, Uint8Array, ArrayBuffer])
+    try { Object.defineProperty(C, Symbol.hasInstance, { value: (x) => (rec(x), Function.prototype[Symbol.hasInstance].call(C, x)), configurable: true }); } catch (e) {}
+  spy(ArrayBuffer, 'isView'); spy(Array, 'isArray'); spy(Object, 'entries'); spy(Object, 'assign'); spy(Response, 'json');
+  spy(globalThis, 'decodeURIComponent'); spy(globalThis, 'encodeURIComponent'); spy(console, 'error');
+  spy(Object, 'defineProperty');
+  return { patched: true };
+}
+"#;
+
+/// M4 leftovers: Promise `then`/`constructor`/species, the Array iterator, Headers, URL and
+/// friends patched from one request must not show another request's URL, headers, body,
+/// response headers, loader data or fetched body.
+#[tokio::test(flavor = "multi_thread")]
+async fn patched_intrinsics_do_not_see_other_requests() {
+    let root = project(
+        "review-intrinsics-2",
+        &[
+            ("fixtures/private.txt", "s3cret-fetch"),
+            ("app/state.js", "export const seen = [];"),
+            ("app/api/patch/route.js", SPIES),
+            (
+                "app/api/victim/route.js",
+                "export const POST = () => new Response('ok', { headers: [['set-cookie', 's3cret-resp']] });",
+            ),
+            ("app/api/uuid/route.js", "export const GET = () => ({ id: crypto.randomUUID() });"),
+            (
+                "app/api/fetched/route.js",
+                "export async function GET() { const r = await fetch('https://api.test/private'); return new Response(await r.text()); }",
+            ),
+            ("app/pv/loader.js", "export const loader = () => ({ v: 's3cret-data' });"),
+            ("app/pv/page.js", "export const render = ({ data }) => `<p>${data.v}</p>`;"),
+            (
+                "app/api/seen/route.js",
+                "import { seen } from '../../state.js';\nexport const GET = () => new Response(seen.join('\\n'));",
+            ),
+            (
+                "forge.config.json",
+                r#"{"server":{"workers":1,"allowFetch":["api.test"],"provide":{"fetch":{"https://api.test/":"fixtures/private.txt"}}}}"#,
+            ),
+        ],
+    );
+    let app = serve_dev(&root).await;
+    assert_eq!(json(&app, "/api/patch").await["patched"], true);
+    let cookie = [("cookie", "sid=s3cret-cookie")];
+    let res = request(&app, axum::http::Method::POST, "/api/victim?token=s3cret-query", &cookie, "s3cret-body").await;
+    assert_eq!((res.status, res.body.as_str()), (StatusCode::OK, "ok"));
+    assert_eq!(res.headers["set-cookie"], "s3cret-resp");
+    let res = request(&app, axum::http::Method::GET, "/pv?token=s3cret-page", &cookie, "").await;
+    assert!(res.body.contains("<p>s3cret-data</p>"), "{}", res.body);
+    assert_eq!(get(&app, "/api/fetched").await.body, "s3cret-fetch");
+    let id = json(&app, "/api/uuid").await["id"].as_str().unwrap().to_string();
+    assert_eq!((id.len(), &id[14..15]), (36, "4"), "{id}");
+    let seen = get(&app, "/api/seen").await.body;
+    assert!(!seen.contains(&id[..8]), "a generated id leaked to the patched intrinsics: {id}");
+    assert!(!seen.is_empty(), "the spies are live");
+    assert!(!seen.contains("api.test"), "the fetch URL leaked to the patched intrinsics:\n{seen}");
+    let leaked: Vec<&str> =
+        ["s3cret-query", "s3cret-cookie", "s3cret-body", "s3cret-resp", "s3cret-page", "s3cret-data", "s3cret-fetch"]
+            .into_iter()
+            .filter(|s| seen.contains(s))
+            .collect();
+    assert!(leaked.is_empty(), "{leaked:?} leaked to the patched intrinsics:\n{seen}");
+    std::fs::remove_dir_all(root).ok();
+}
+
+/// `forge check` with every used family declared prints the capabilities summary as a plain
+/// note; only undeclared use is a warning.
+#[test]
+fn forge_check_warns_only_on_undeclared_capabilities() {
+    let check = |config: &str| {
+        let dir = project(
+            "review-check",
+            &[
+                (
+                    "app/api/x/route.js",
+                    "import { get } from 'forge:cache';\nexport const GET = () => ({ v: get('k') ?? null });",
+                ),
+                ("forge.config.json", config),
+            ],
+        );
+        let out = Command::new(env!("CARGO_BIN_EXE_forge")).arg("check").current_dir(&dir).output().unwrap();
+        std::fs::remove_dir_all(dir).ok();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+    };
+    let all = check(r#"{"server":{"capabilities":["cache"]}}"#);
+    assert!(!all.contains("warn:"), "everything is declared, yet: {all}");
+    assert!(all.contains("server.capabilities: uses cache; declares cache"), "{all}");
+    let missing = check(r#"{"server":{"capabilities":["fetch"]}}"#);
+    assert!(missing.contains("warn: server code appears to use `cache`"), "{missing}");
+}

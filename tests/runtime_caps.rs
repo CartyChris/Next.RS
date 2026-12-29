@@ -88,8 +88,6 @@ async fn undeclared_capabilities_throw_and_declared_ones_work() {
 /// A server bundle that grabbed the raw host ops itself, as code that ran before the runtime would.
 const CAPTURED: &str = r#"
 const host = globalThis.__forge_take_host();
-globalThis.__forge_abort = () => {};
-globalThis.__forge_socket = () => {};
 const attempt = (f) => {
   try {
     f();
@@ -98,7 +96,7 @@ const attempt = (f) => {
     return `${e.name}: ${e.message}`;
   }
 };
-globalThis.__forge_dispatch = (id) => {
+host.serve((id) => {
   const out = {
     fetch: attempt(() => host.fetch(9001, JSON.stringify({ url: "https://x.test/", method: "GET", headers: [] }), null)),
     timer: attempt(() => host.timer(9002, 10)),
@@ -116,7 +114,7 @@ globalThis.__forge_dispatch = (id) => {
   host.head(id, JSON.stringify({ status: 200 }));
   host.write(id, JSON.stringify(out));
   host.end(id);
-};
+});
 "#;
 
 async fn captured(capabilities: Option<Vec<Capability>>) -> serde_json::Value {
