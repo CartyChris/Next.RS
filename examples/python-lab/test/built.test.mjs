@@ -4,10 +4,11 @@
 // self-contained-offline, then runs both bundled workers, as the classic scripts the page starts,
 // in a Node vm sandbox on the bytes embedded in the file.
 //
-// Simulated, labelled: Blob URLs. The sandbox's URL.createObjectURL writes the blob to a temp file
-// and returns its file:// URL, so the worker's `import(blobUrl)` loads the embedded MicroPython
-// loader text through Node's loader (it then takes its Node branch, not the browser one) and
-// MicroPython reads the embedded wasm bytes from that file. Everything else is the built code.
+// Simulated, labelled: the worker scope (WorkerGlobalScope is defined, so the bundled MicroPython
+// loader takes its browser-worker branch) and Blob URLs. The sandbox's URL.createObjectURL writes the
+// blob to a temp file and returns its file:// URL, and records the call: the Python worker must make
+// none, since WebKit refuses Blob URLs created inside a worker of a file:// page. Everything else is
+// the built code.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -98,6 +99,7 @@ test("offline build: forge inspect says self-contained-offline, no runtime URLs"
 function sandbox(code, tmp) {
   const out = [];
   const listeners = [];
+  const blobUrls = [];
   let n = 0;
   // Records its parts synchronously so createObjectURL can write the file at once.
   class SandboxBlob {
@@ -111,13 +113,14 @@ function sandbox(code, tmp) {
       const ext = blob.type === "application/wasm" ? "wasm" : "mjs";
       const file = join(tmp, `blob-${++n}.${ext}`);
       writeFileSync(file, Buffer.concat(blob.parts.map((p) => (typeof p === "string" ? Buffer.from(p) : Buffer.from(p)))));
+      blobUrls.push(blob.type);
       return pathToFileURL(file).href;
     }
     static revokeObjectURL() {}
   };
   const g = {
     console, URL: URLx, Blob: SandboxBlob, Response, TextDecoder, TextEncoder, WebAssembly, performance, crypto, setTimeout, clearTimeout,
-    queueMicrotask, atob, btoa, navigator: { hardwareConcurrency: 4, userAgent: "sandbox" }, location: { href: "blob:null/worker" },
+    queueMicrotask, atob, btoa, WorkerGlobalScope: class WorkerGlobalScope {}, navigator: { hardwareConcurrency: 4, userAgent: "sandbox" }, location: { href: "blob:null/worker" },
     postMessage: (m) => out.push(m),
     addEventListener: (type, f) => { if (type === "message") listeners.push(f); },
     importScripts: () => { throw new Error("importScripts is not available"); },
@@ -138,7 +141,7 @@ function sandbox(code, tmp) {
     }
     throw new Error(`timed out: ${JSON.stringify(out).slice(0, 500)}`);
   };
-  return { out, until, send: (data) => { for (const f of listeners) f({ data }); } };
+  return { out, blobUrls, until, send: (data) => { for (const f of listeners) f({ data }); } };
 }
 
 test("offline build: the bundled Python worker boots MicroPython from the embedded bytes and runs geometry, preprocess and postprocess", { skip, timeout: 120000 }, async () => {
@@ -150,6 +153,7 @@ test("offline build: the bundled Python worker boots MicroPython from the embedd
     assert.equal(ready.type, "ready", ready.message);
     assert.match(ready.interpreter, /^MicroPython v1\.29\.0-6\S* \(WASM, in this page\)$/);
     assert.equal(ready.wasmBytes, 449553);
+    assert.deepEqual(p.blobUrls, [], "the Python worker creates no Blob URL (loader bundled in, wasm handed over as a compiled module)");
 
     const geometry = local("app/python/geometry.py").toString("utf8");
     const run = async (id, code, files = []) => {

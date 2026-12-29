@@ -1,7 +1,8 @@
 // Genuine Python in this page: the MicroPython WebAssembly port, booted from bytes embedded in the
-// build. The loader module is embedded as text (see tools/vendor-micropython.mjs) and imported from
-// a Blob URL; the wasm comes from a data URL in the single file and is handed over as a Blob URL.
-import loaderSource from "./_vendor/micropython.mjs.txt";
+// build. The loader is bundled into this worker (patched by tools/vendor-micropython.mjs); the wasm
+// comes from a data URL in the single file and is handed over compiled. No Blob URL is made here:
+// WebKit refuses Blob URLs created inside a worker of a file:// page.
+import * as vendored from "./_vendor/micropython.mjs";
 import { bootPython, type LoadMicroPython, type PythonRuntime } from "./_lab/py-core.ts";
 import { parseRequest, type WorkerMessage } from "./_lab/protocol.ts";
 
@@ -24,13 +25,9 @@ async function boot(): Promise<PythonRuntime> {
   const res = await fetch(WASM_URL);
   if (!res.ok) throw new Error(`Could not read the embedded micropython.wasm (HTTP ${res.status})`);
   const wasm = await res.arrayBuffer();
-  const wasmUrl = URL.createObjectURL(new Blob([wasm], { type: "application/wasm" }));
-  const loaderUrl = URL.createObjectURL(new Blob([loaderSource], { type: "text/javascript" }));
-  const loader: unknown = await import(/* @vite-ignore */ loaderUrl);
-  URL.revokeObjectURL(loaderUrl);
+  const loader: unknown = vendored;
   if (!isLoader(loader)) throw new Error("the embedded MicroPython loader has no loadMicroPython export");
-  const py = await bootPython(loader.loadMicroPython, wasmUrl);
-  URL.revokeObjectURL(wasmUrl);
+  const py = await bootPython(loader.loadMicroPython, await WebAssembly.compile(wasm));
   post({ type: "ready", interpreter: py.interpreter, version: py.version, wasmBytes: wasm.byteLength, wasmSha256: await sha256(wasm), bootMs: performance.now() - start });
   return py;
 }

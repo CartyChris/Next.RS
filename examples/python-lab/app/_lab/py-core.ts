@@ -1,6 +1,6 @@
 // MicroPython (WebAssembly) behind the run protocol: virtual files, bounded output, a JSON result
 // and Python line numbers from the traceback. Runtime-agnostic: the page's worker and the Node
-// tests pass in the same `loadMicroPython` and the URL of the same micropython.wasm.
+// tests pass in a `loadMicroPython` and the same micropython.wasm, by URL or as a compiled module.
 import { isJson, type Json, type Output, type PyError, type PyFile, type Result, type RunRequest } from "./protocol.ts";
 
 /** The part of @micropython/micropython-webassembly-pyscript's API used here (it ships no types). */
@@ -9,7 +9,12 @@ export type MicroPython = {
   globals: { get(key: string): unknown };
   FS: { mkdirTree(path: string): void; writeFile(path: string, data: string): void };
 };
-export type LoadOptions = { url: string; heapsize?: number; linebuffer: false; stdout: (b: Uint8Array) => void; stderr: (b: Uint8Array) => void };
+/** Emscripten's hook (passed through by the vendored loader): instantiate the module yourself. */
+export type InstantiateWasm = (imports: WebAssembly.Imports, receive: (instance: WebAssembly.Instance) => void) => object;
+export type LoadOptions = {
+  url?: string; instantiateWasm?: InstantiateWasm; heapsize?: number; linebuffer: false;
+  stdout: (b: Uint8Array) => void; stderr: (b: Uint8Array) => void;
+};
 export type LoadMicroPython = (options: LoadOptions) => Promise<MicroPython>;
 export type Emit = (message: Output) => void;
 export type PythonRuntime = { version: string; interpreter: string; run(request: RunRequest, emit: Emit): Result };
@@ -83,10 +88,14 @@ class Sink {
   }
 }
 
-export async function bootPython(load: LoadMicroPython, url: string, where = "WASM, in this page"): Promise<PythonRuntime> {
+export async function bootPython(load: LoadMicroPython, wasm: string | WebAssembly.Module, where = "WASM, in this page"): Promise<PythonRuntime> {
   let sink: Sink | null = null;
+  // Synchronous instantiation: a link error throws inside the hook, so the load rejects rather than hangs.
+  const source = typeof wasm === "string"
+    ? { url: wasm }
+    : { instantiateWasm: (imports: WebAssembly.Imports, receive: (instance: WebAssembly.Instance) => void) => { receive(new WebAssembly.Instance(wasm, imports)); return {}; } };
   const mp = await load({
-    url,
+    ...source,
     linebuffer: false,
     stdout: (b) => sink?.write("stdout", b),
     stderr: (b) => sink?.write("stderr", b),

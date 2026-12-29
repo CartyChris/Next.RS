@@ -9,6 +9,7 @@ import { PLAYER_RADIUS } from "./sim.js";
 import { cameraPosition, lookTarget, FOV_Y } from "./camera.js";
 import { parseGlb, loadBytes, fitScale, BEACON_SIZE } from "./glb.js";
 import { pickBeacon, rayFromPixel } from "./pick.js";
+import { probedFactories } from "./gl-probe.js";
 import beaconUrl from "../assets/beacon.glb";
 
 function backendOf(renderer) {
@@ -38,8 +39,11 @@ export function createThreeRenderer({ prefer = "auto" } = {}) {
         return next;
       };
       const made = await createRenderer({
-        webgpu: () => { triedWebGPU = true; return new THREE.WebGPURenderer({ canvas, antialias: true }); },
-        webgl: () => new THREE.WebGPURenderer({ canvas: fresh(), antialias: true, forceWebGL: true }),
+        ...probedFactories({
+          doc: canvas.ownerDocument, gpu: globalThis.navigator?.gpu,
+          webgpu: () => { triedWebGPU = true; return new THREE.WebGPURenderer({ canvas, antialias: true }); },
+          webgl: () => new THREE.WebGPURenderer({ canvas: fresh(), antialias: true, forceWebGL: true }),
+        }),
         prefer, backendOf,
       });
       renderer = made.renderer;

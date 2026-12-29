@@ -17,8 +17,8 @@ npm test             # again: unpacks dist/index.html and runs both bundled work
 
 ## How it fits in one file
 
-- `app/py.worker.ts` embeds `micropython.wasm` with `new URL()`, which becomes a data URL in the single file. It reads the bytes and hands them to MicroPython as a Blob URL. MicroPython's ES-module loader is embedded as text and imported from a Blob URL. The offline CSP allows `blob:` scripts.
-- Why the loader is text: Forge bundles `new URL("*.mjs")` as a worker, and inline workers are classic scripts, which cannot hold the loader's top-level `await`. `tools/vendor-micropython.mjs` copies the loader to `app/_vendor/micropython.mjs.txt` (gitignored). It makes one edit: the scheme comes off the loader's single `https://` link, an Emscripten FAQ link inside an abort message. Without that edit, `forge inspect` would class the file as `connected-client`.
+- `app/py.worker.ts` embeds `micropython.wasm` with `new URL()`, which becomes a data URL in the single file. It reads the bytes, compiles them and hands MicroPython the `WebAssembly.Module`. MicroPython's ES-module loader is bundled into the worker. The worker makes no Blob URL: WebKit refuses Blob URLs created inside a worker of a `file://` page.
+- Inline workers are classic scripts, which cannot hold the loader's top-level `await`. So `tools/vendor-micropython.mjs` writes a patched copy to `app/_vendor/micropython.mjs` (gitignored). It drops the Node CLI block (the top-level `await` and the Node built-in imports) and `import.meta`, takes Node's `require` from `process.getBuiltinModule`, and lets `loadMicroPython` pass Emscripten's `instantiateWasm` hook through. Each edit must match exactly once. The loader's one `https://` link is an Emscripten FAQ link inside a warning, which `forge inspect` classes as a reference.
 - Protocol (`app/_lab/protocol.ts`, validated on receipt on both sides):
   - Request: `run {id, code, files?, timeoutMs, maxOutputBytes}`.
   - Replies: `stdout`/`stderr` chunks, then `result {id, ok, value (JSON), error?: {type, message, line}}`. `line` is the last traceback frame's line.
@@ -37,7 +37,8 @@ npm test             # again: unpacks dist/index.html and runs both bundled work
 - `test/built.test.mjs` checks `dist/index.html`:
   - micropython.wasm, the ORT wasm, the model and each `.py` file are embedded exactly once;
   - `forge inspect` reports `self-contained-offline`;
-  - both bundled workers run in a vm sandbox on the embedded bytes. The sandbox simulates Blob URLs with temp files.
+  - both bundled workers run in a vm sandbox on the embedded bytes. The sandbox simulates the worker scope, and Blob URLs with temp files; the Python worker must create none.
+- `test/vendored-loader.test.mjs` boots the patched loader in Node from a compiled `WebAssembly.Module`.
 - `test/pyodide.test.mjs` boots Pyodide in Node from local files with `fetch` disabled.
 
 ## Pyodide (evaluated, not in the page)
