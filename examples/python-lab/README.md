@@ -68,3 +68,23 @@ An in-memory boot in a browser-like Node vm worked:
 - Problem: a later asynchronous `WebAssembly.Table.set` error in the sandbox left that proof incomplete.
 
 Shipping Pyodide needs a Forge option for module workers in single-html builds (or a main-thread profile) and about 13.5 MB more in the page. The offline build also has no live `pip`.
+
+## CPython profile: `variants/pyodide`
+
+A second page runs CPython 3.14 (Pyodide 314.0.8) offline in one HTML file. It reuses this lab's worker host, protocol and layout, with a console instead of the geometry and AI demos.
+
+```bash
+cd variants/pyodide
+npm run build        # tools/vendor-pyodide.mjs, then forge build --target single-html --offline
+npm test             # node --experimental-vm-modules: boots the built worker in a vm sandbox
+npm run typecheck
+```
+
+- `tools/vendor-pyodide.mjs` writes patched copies of `pyodide.mjs` and `pyodide.asm.mjs` to `app/_vendor/` (gitignored). The script reads them from `node_modules/pyodide` here. Each edit must match exactly once.
+  - The patches remove the Node branches, their `node:*`/`ws` imports and `import.meta`.
+  - Nothing is located by URL: `loadPyodide` takes a compiled `WebAssembly.Module`, the stdlib zip bytes, the lock file text and `createPyodideModule`.
+  - The six `eval` sites now throw. They are for side-module EM_ASM/EM_JS, `emscripten_run_script*` and Node's loader, and a no-package boot uses none of them.
+- `app/py.worker.ts` is a module worker, because it awaits the boot at top level. It reads the three package files from data URLs in the page, makes no Blob URL and fetches nothing.
+- The page is 8.3 MB (7.9 MB gzip -9) and passes `forge inspect` as `self-contained-offline`. In Node, a cold boot takes about 2.1 s.
+- There is no `pip` or package loading offline. Cancel and timeouts restart the worker, which boots CPython again. SharedArrayBuffer interrupts need cross-origin isolation, which `file://` lacks.
+- Licences are in `variants/pyodide/LICENSES.md`: Pyodide MPL-2.0, CPython PSF-2.0.
