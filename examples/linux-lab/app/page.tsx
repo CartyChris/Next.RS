@@ -56,7 +56,9 @@ export default function LinuxLab() {
 
   const addLog = useCallback((text: string) => setLog((l) => cap(`${l}${text}\n`, MAX_LOG)), []);
 
-  useEffect(() => termEnd.current?.scrollIntoView({ block: "nearest" }), [term]);
+  // A block body: newer Chromium returns a Promise from scrollIntoView, and React would call
+  // an effect's return value as its cleanup.
+  useEffect(() => { termEnd.current?.scrollIntoView({ block: "nearest" }); }, [term]);
   useEffect(() => () => { if (download) URL.revokeObjectURL(download.url); }, [download]);
   useEffect(() => () => { void session.current?.stop(); }, []);
 

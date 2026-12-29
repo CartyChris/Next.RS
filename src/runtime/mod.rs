@@ -821,19 +821,34 @@ setInterval(() => {}, 1000);
         assert_eq!(after, base, "10k setTimeout/clearTimeout cycles leave nothing behind");
     }
 
+    /// Worker 0's counts once `done` holds, or the last ones after 2 s. An interval's timer
+    /// task ends before JS re-arms it, so one sample can land in that gap.
+    async fn counts_until(pool: &Pool, done: impl Fn(&host::DebugCounts) -> bool) -> host::DebugCounts {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let c = pool.debug_counts(0).await;
+            if done(&c) || tokio::time::Instant::now() >= deadline {
+                return c;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+
     #[tokio::test]
     async fn a_finished_request_leaves_no_timer_task() {
         let pool = raw_pool(true).await;
         assert_eq!(call(&pool, "leak").await, "leaked");
         tokio::time::sleep(Duration::from_millis(30)).await;
-        let c = pool.debug_counts(0).await;
+        let c = counts_until(&pool, |c| (c.ops, c.timer_tasks) == (1, 1)).await;
         assert_eq!((c.ops, c.timer_tasks), (1, 1), "only the module-level interval remains: {c:?}");
 
-        // Opt-out: the request's timers outlive it, as before.
+        // Opt-out: the request's timers outlive it, as before. After 30 ms the 5 ms interval has
+        // re-armed several times since the request ended.
         let pool = raw_pool(false).await;
         call(&pool, "leak").await;
         tokio::time::sleep(Duration::from_millis(30)).await;
-        assert_eq!(pool.debug_counts(0).await.timer_tasks, 3);
+        let c = counts_until(&pool, |c| c.timer_tasks == 3).await;
+        assert_eq!(c.timer_tasks, 3, "the module interval and both request timers: {c:?}");
     }
 
     #[tokio::test]

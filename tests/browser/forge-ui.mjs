@@ -570,10 +570,16 @@ async function checkGlass(page, audit) {
   await section.scrollIntoViewIfNeeded();
   const tabs = section.getByRole("tablist", { name: "Glass tabs" });
   const tab = (name) => tabs.getByRole("tab", { name, exact: true });
+  // Raw mouse input goes to viewport points, so each control must be on screen and on top there.
   const center = async (locator) => {
     const box = await locator.boundingBox();
-    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    const hit = await locator.evaluate((element, { x, y }) => element.contains(document.elementFromPoint(x, y)), point);
+    assert.ok(hit, `a press at ${point.x},${point.y} reaches ${locator}`);
+    return point;
   };
+  // The section is taller than the 320px-wide viewport; scrolling it alone can leave the tabs off screen.
+  await tabs.scrollIntoViewIfNeeded();
   assert.ok((await tab("Overview").boundingBox()).height >= 44, "tabs are 44px targets");
   const from = await center(tab("Overview"));
   const to = await center(tab("Logs"));
@@ -601,6 +607,7 @@ async function checkGlass(page, audit) {
 
   const layout = section.getByRole("group", { name: "Layout" });
   const option = (name) => layout.getByRole("radio", { name, exact: true });
+  await layout.scrollIntoViewIfNeeded();
   assert.ok((await layout.locator(".forge-ui-segment span").first().boundingBox()).height >= 44, "segments are 44px targets");
   const list = await center(layout.locator(".forge-ui-segment").first());
   const map = await center(layout.locator(".forge-ui-segment").last());

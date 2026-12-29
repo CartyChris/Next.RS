@@ -52,6 +52,8 @@ jobs:
           node-version: 22
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets --features e2e -- -D warnings
+      # tests/docsync.rs builds a copy of ui-showcase, which imports React.
+      - run: npm ci --prefix examples/ui-showcase --no-audit --no-fund
       - run: cargo test --locked
       - run: cargo test --locked --features e2e --test wasm
       - name: Test the Rust mesh generator and JavaScript runtime
@@ -69,7 +71,7 @@ jobs:
           # The course's Rapier tests load Rapier from the rapier variant's own install.
           npm ci --prefix examples/course/variants/rapier --no-audit --no-fund
           for e in ui-showcase course ai-harness python-lab; do
-            npm ci --prefix "examples/$e" --no-audit --no-fund
+            [ "$e" = ui-showcase ] || npm ci --prefix "examples/$e" --no-audit --no-fund
             (cd "examples/$e" && node --test test/*.test.mjs)
           done
       - name: Test the optional Python GLB converter

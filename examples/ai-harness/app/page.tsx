@@ -30,6 +30,17 @@ export default function DocumentRouter() {
   const [error, setError] = useState<string | null>(null);
   const [over, setOver] = useState(false);
   const [connected, setConnected] = useState(false);
+  // Results arrive one message per snippet; rendering the list once per frame, not per message,
+  // keeps a long document from flooding the main thread (and Cancel with it).
+  const queued = useRef<Result[]>([]);
+  const frame = useRef(0);
+  const flush = useCallback(() => {
+    cancelAnimationFrame(frame.current);
+    frame.current = 0;
+    const batch = queued.current.filter((m) => m.runId === runId.current);
+    queued.current = [];
+    if (batch.length) setResults((r) => { const next = r.slice(); for (const m of batch) next[m.index] = m; return next; });
+  }, []);
 
   // The model loads on the first Route: the worker and everything it embeds are a lazy import.
   const spawn = useCallback(async () => {
@@ -45,11 +56,14 @@ export default function DocumentRouter() {
       } else if (msg.runId !== runId.current) {
         if (msg.type === "error" && msg.runId === null) { setError(msg.message); setStatus("error"); }
       } else if (msg.type === "result") {
-        setResults((r) => { const next = r.slice(); next[msg.index] = msg; return next; });
+        queued.current.push(msg);
+        frame.current ||= requestAnimationFrame(flush);
       } else if (msg.type === "done") {
+        flush();
         setTotalMs(msg.totalMs);
         setStatus("done");
       } else {
+        flush();
         setError(msg.message);
         setStatus("error");
       }
@@ -61,9 +75,9 @@ export default function DocumentRouter() {
     };
     worker.current = w;
     return w;
-  }, []);
+  }, [flush]);
 
-  useEffect(() => () => worker.current?.terminate(), []);
+  useEffect(() => () => { worker.current?.terminate(); cancelAnimationFrame(frame.current); }, []);
 
   const load = useCallback(async (file: File) => {
     setError(null);
