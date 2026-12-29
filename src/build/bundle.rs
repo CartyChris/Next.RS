@@ -186,6 +186,13 @@ impl BundleSpec {
             define: Some(self.define.iter().cloned().collect()),
             tsconfig: Some(TsConfig::Auto(true)),
             code_splitting: Some(code_splitting),
+            // Rolldown 1.3.2 can move its runtime helpers into a shared chunk that then runs before
+            // chunks that come first in source order (fixed upstream in 1.5.1, rolldown#12301).
+            // Strict order keeps source order; on-demand wrapping wraps only the modules that need it.
+            strict_execution_order: self.split.then_some(true),
+            experimental: self
+                .split
+                .then(|| rolldown_common::ExperimentalOptions { on_demand_wrapping: Some(true), ..Default::default() }),
             legal_comments: r.legal_comments.map(|l| match l {
                 LegalComments::None => rolldown::LegalComments::None,
                 LegalComments::Inline => rolldown::LegalComments::Inline,
@@ -279,7 +286,7 @@ pub async fn bundle(spec: BundleSpec) -> Result<Bundle> {
 
     let mut bundler = Bundler::with_plugins(options, vec![<ForgePlugin as Plugin>::new_shared(plugin)])
         .map_err(|e| anyhow!("{e}"))?;
-    let result = bundler.generate().await;
+    let result = catch_bundler_panic(bundler.generate()).await?;
     let _ = bundler.close().await;
     let mut state = std::mem::take(&mut *state.lock().unwrap());
 
@@ -357,6 +364,27 @@ pub async fn bundle(spec: BundleSpec) -> Result<Bundle> {
     }
     out.files.extend(std::mem::take(&mut state.assets));
     Ok(out)
+}
+
+/// A panic inside Rolldown (a bundler bug) becomes a build error instead of crashing forge.
+async fn catch_bundler_panic<T>(generate: impl std::future::Future<Output = T>) -> Result<T> {
+    use futures_util::FutureExt as _;
+    std::panic::AssertUnwindSafe(generate).catch_unwind().await.map_err(|panic| {
+        let message = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or("no message");
+        let mut short: String = message.chars().take(400).collect();
+        if short.len() < message.len() {
+            short.push('…');
+        }
+        anyhow!(
+            "the bundler (Rolldown) crashed in its generate stage (code splitting and chunk linking): {short}\n  \
+             This is a Rolldown bug, not an error in your code. Workaround: set \"build\": {{ \"codeSplitting\": false }} \
+             in forge.config.json to bundle without lazy chunks."
+        )
+    })
 }
 
 const NODE_BUILTINS: &[&str] = &[
@@ -439,6 +467,18 @@ mod tests {
         assert!(node_hint("Could not resolve 'node:fs' in a.js").contains("Node.js built-in"));
         assert!(node_hint("Could not resolve 'fs/promises' in a.js").contains("Node.js built-in"));
         assert_eq!(node_hint("Could not resolve 'lodash' in a.js"), "");
+    }
+
+    #[tokio::test]
+    async fn a_bundler_panic_is_a_build_error() {
+        let err = catch_bundler_panic::<()>(async { panic!("the runtime host 7 changes the evaluation order") })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("generate stage"), "{err}");
+        assert!(err.contains("the runtime host 7 changes the evaluation order"), "{err}");
+        assert!(err.contains(r#""codeSplitting": false"#), "{err}");
+        assert_eq!(catch_bundler_panic(async { 42 }).await.unwrap(), 42);
     }
 }
 
