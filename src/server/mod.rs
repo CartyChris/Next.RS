@@ -12,6 +12,7 @@
 
 pub mod dev;
 mod files;
+pub(crate) use files::mime;
 pub mod single;
 mod socket;
 
@@ -56,18 +57,11 @@ pub struct App {
 impl App {
     pub async fn new(project: Project, manifest: Manifest, server_code: Arc<str>) -> Result<Self> {
         let s = &project.config.server;
-        let limits = Limits {
-            memory_bytes: s.memory_limit_mb << 20,
-            cpu: Duration::from_millis(s.cpu_ms),
-            timeout: Duration::from_millis(s.timeout_ms),
-        };
-        let shared = Arc::new(Shared::new(
-            server_code,
-            limits,
-            project.server_env(),
-            s.allow_fetch.clone(),
-            project.mode.is_dev(),
-        ));
+        let limits = Limits::from_config(s);
+        let mut shared =
+            Shared::new(server_code, limits, project.server_env(), s.allow_fetch.clone(), project.mode.is_dev());
+        shared.configure(&project, !project.mode.is_dev())?;
+        let shared = Arc::new(shared);
         let pages = Arc::new(PageCache::new(s.page_cache_entries));
         let hook_pages = pages.clone();
         *shared.on_invalidate.lock().unwrap() = Some(Box::new(move |key: &str| hook_pages.invalidate(key)));

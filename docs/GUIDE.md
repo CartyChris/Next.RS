@@ -685,7 +685,9 @@ Types are written to `.forge/types/` (`forge.d.ts`, `forge-ui.d.ts` and configur
     "cpuMs": 2000,
     "maxBodyBytes": 1048576,
     "pageCacheEntries": 1024,
-    "accessLog": false
+    "accessLog": false,
+    "requestScope": true,
+    "stackLimitKb": 8192
   },
   "security": {
     "allowEval": false,
@@ -723,7 +725,9 @@ Build time (every app module, with positions):
 Runtime:
 - Server code sees only the env variables listed in `server.env`.
 - `fetch()` reaches only hosts in `server.allowFetch`; redirects are re-checked; only `http(s)`.
-- Every JS worker has a heap cap, a CPU budget per uninterrupted run, and a wall-clock timeout per request. A worker that exceeds a hard limit is replaced; other workers keep serving.
+- Every JS worker has a heap cap, a stack cap, a CPU budget per uninterrupted run, and a wall-clock timeout per request. A worker that exceeds a hard limit is replaced; other workers keep serving.
+- `eval` and the Function constructors (including `async`/generator ones and `(function(){}).constructor`) do not exist in the server engine unless `security.allowEval`: the engine is built without QuickJS's eval intrinsic.
+- `server.capabilities`, when set, limits the host ops server code can call; each op checks it itself (see [Runtime policy and limits](#runtime-policy-and-limits)).
 - HTML responses carry a strict CSP with a fresh nonce per response, `nosniff` and a referrer policy. Production errors never reach the client; development errors show details.
 - `forge start` refuses a build whose files no longer match `capsule.json` (blake3 hashes).
 - Static file serving cannot escape its directory and never serves dotfiles.
@@ -736,7 +740,55 @@ Server code runs in QuickJS (ES2023, modules, async). Available globals: `fetch`
 
 `Intl` is provided for `en-US`: `NumberFormat` (decimal, percent, currency, unit, compact), `DateTimeFormat` (in UTC), `PluralRules`, `RelativeTimeFormat`, `ListFormat`, and the `toLocaleString` family. Output matches browsers, so formatted numbers and dates hydrate without mismatches. Format dates with `timeZone: "UTC"`, because the server has no local time zone.
 
-Not available: Node.js built-ins (`fs`, `net`, ...), `Intl` locales other than `en-US`, `process`, `Buffer`. Packages that need Node fail at build time with a clear error.
+Not available: Node.js built-ins (`fs`, `net`, ...), `Intl` locales other than `en-US`, `process`, `Buffer`. Packages that need Node fail at build time with a clear error. `eval` and `new Function` throw `TypeError: eval is not supported` unless `security.allowEval` is on.
+
+### Runtime policy and limits
+
+**Request scope.** Timers, zero-delay tasks and fetches started while a request is handled belong to that request. When its response ends (finished, failed, client gone, or 504), the work it still owns stops: timers never fire, in-flight fetches reject with an `AbortError`, and unread response bodies are dropped (reading one later throws). Work started at module top level or by socket handlers keeps running as before. A promise shared between requests continues under the request that settled it, so while other requests are running on the same worker an ended request's work is only marked, and it is cancelled once that worker has no request in flight, or at the latest `timeoutMs` after it was marked (or as soon as more than 4096 such ops and bodies pile up), so steady traffic cannot keep leaked intervals alive. A request can clear its own timers and module-level ones, but not another request's (timer ids are sequential, so they can be guessed): `clearTimeout` on another request's id does nothing. A fetched response body belongs to the request that fetched it: another request cannot read, stream or drop it (module-level bodies are shared; a body left by an ended request is only reachable by ended requests' code until it is cancelled). `forge dev` prints one line per request that ended with work left: `forge: request /path ended with N timers, M fetch bodies still pending (cancelled)`. Set `"server": { "requestScope": false }` to keep the old lifetime.
+
+**Capabilities.** List the host op families server code may use, and every other family throws `CapabilityError: <family> is not declared in server.capabilities`:
+
+```json
+{ "server": { "capabilities": ["fetch", "cache", "timers"] } }
+```
+
+| Family | Covers |
+| --- | --- |
+| `fetch` | `fetch()` |
+| `cache` | `forge:cache` (including its wait for another worker's lease) |
+| `realtime` | `forge:realtime` and socket `send`/`subscribe`/`publish` |
+| `env` | `ctx.env` |
+| `random` | `crypto.getRandomValues`, `crypto.randomUUID`, `Math.random` |
+| `timers` | `setTimeout`/`setInterval` with a delay |
+
+Some scheduling is always allowed, even when `timers` is not declared, because React's server renderer and `forge:cache` need it: zero-delay `setTimeout(fn, 0)`, `queueMicrotask`, `MessageChannel` (all run as soon as the current work is done, never later), and `forge:cache`'s short back-off while another worker computes a key, which comes with `cache`. So leaving out `timers` stops code from waiting, not from yielding.
+
+Without `server.capabilities` everything is allowed. The ops refuse on their own, so code that reaches them some other way gets the same error. `forge check` prints what the app's source appears to use next to what it declares and warns about each undeclared family (a best-effort scan of `app/`; npm packages are not scanned).
+
+**Deterministic runs.** `FORGE_SEED=<u64>` seeds `Math.random`, `crypto.getRandomValues` and `crypto.randomUUID`, and starts `Date.now()`, `new Date()` and `performance.timeOrigin` at 2025-01-01T00:00:00Z, advancing in real time. Two runs with the same seed and worker produce the same values. It applies to `forge dev`, `forge test`, `forge run` and `forge build --dev`; production builds (their prerendered pages and loader data) and `forge start` ignore it unless `FORGE_DETERMINISTIC=1` is also set, so prerendered `randomUUID()` values are never predictable by accident.
+
+**Fake services.** `server.provide.fetch` maps URL prefixes to fixture files (relative to the project) or faults, for `forge dev` and `forge test`:
+
+```json
+{
+  "server": {
+    "allowFetch": ["api.example.com"],
+    "provide": {
+      "fetch": {
+        "https://api.example.com/users": "fixtures/users.json",
+        "https://api.example.com/flaky": { "status": 503 },
+        "https://api.example.com/down": { "error": "reset" }
+      }
+    }
+  }
+}
+```
+
+The longest matching prefix wins. A fixture answers 200 with a `content-type` from its extension; `{ "status": n }` answers with that status and an empty body; `{ "error": "reset" }` makes `fetch()` reject. `server.allowFetch` still applies. Production builds and `forge start` refuse a config with `server.provide`.
+
+**Limits.** `memoryLimitMb` caps each worker's heap: a request that runs out answers 500 and the worker is rebuilt. `stackLimitKb` (default 8192, 64 to 65536) caps the JS stack: deeper recursion throws a `RangeError` (a 500 unless caught) and the worker keeps its state. `cpuMs` stops a synchronous run that takes too long and rebuilds the worker. `timeoutMs` bounds the wait for a response head (504).
+
+Body handles and op ids are checked by the host: a handle is a slot and a generation, so a dropped or made-up handle never reaches another response's body, and handles are not exposed to app code at all. A cache TTL is clamped to 0 (NaN, negative) through 100 years (`Infinity` and larger), and a host op that fails in Rust rebuilds its worker instead of leaving it dead. `crypto.getRandomValues` fills at most 65536 bytes per call and throws `QuotaExceededError` above that, as in browsers. The runtime's own plumbing uses copies of `JSON`, `Map`, `Array` and `Promise` methods taken before app code runs, so app code that patches those built-ins does not see other requests' data.
 
 ## Deploying
 

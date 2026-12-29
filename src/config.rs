@@ -129,6 +129,93 @@ pub struct ServerConfig {
     pub page_cache_entries: usize,
     /// One line per request on stdout (always on in `forge dev`).
     pub access_log: bool,
+    /// Cancel the timers, macrotasks and fetches a request started once its response ends.
+    #[serde(skip_serializing_if = "is_true")]
+    pub request_scope: bool,
+    /// Host op families server code may use. Unset: all of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<Capability>>,
+    /// QuickJS stack limit per worker; deeper recursion throws a JS error.
+    #[serde(skip_serializing_if = "is_default_stack")]
+    pub stack_limit_kb: usize,
+    /// Fake services for `forge dev` and `forge test`; refused in production.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provide: Option<Provide>,
+}
+
+pub const DEFAULT_STACK_LIMIT_KB: usize = 8192;
+
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
+fn is_default_stack(v: &usize) -> bool {
+    *v == DEFAULT_STACK_LIMIT_KB
+}
+
+/// A family of host ops (`server.capabilities`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Capability {
+    Fetch,
+    Cache,
+    Realtime,
+    Env,
+    Random,
+    Timers,
+}
+
+impl Capability {
+    pub const ALL: [Capability; 6] = [
+        Capability::Fetch,
+        Capability::Cache,
+        Capability::Realtime,
+        Capability::Env,
+        Capability::Random,
+        Capability::Timers,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Capability::Fetch => "fetch",
+            Capability::Cache => "cache",
+            Capability::Realtime => "realtime",
+            Capability::Env => "env",
+            Capability::Random => "random",
+            Capability::Timers => "timers",
+        }
+    }
+}
+
+/// `server.provide`: canned responses in place of real services (dev and tests only).
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Provide {
+    /// URL prefix -> fixture file (relative to the project) or an injected fault.
+    pub fetch: BTreeMap<String, Provided>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum Provided {
+    Fixture(String),
+    Fault(Fault),
+}
+
+/// `{ "status": 503 }` answers with that status; `{ "error": "reset" }` fails the fetch.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fault {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<FaultError>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FaultError {
+    Reset,
 }
 
 impl Default for ServerConfig {
@@ -145,11 +232,44 @@ impl Default for ServerConfig {
             max_body_bytes: 1 << 20,
             page_cache_entries: 1024,
             access_log: false,
+            request_scope: true,
+            capabilities: None,
+            stack_limit_kb: DEFAULT_STACK_LIMIT_KB,
+            provide: None,
         }
     }
 }
 
 impl ServerConfig {
+    /// The runtime settings that a type cannot express.
+    pub fn check(&self) -> Result<()> {
+        if !(64..=65_536).contains(&self.stack_limit_kb) {
+            bail!("server.stackLimitKb must be between 64 and 65536 (got {})", self.stack_limit_kb);
+        }
+        for (prefix, entry) in self.provide.iter().flat_map(|p| &p.fetch) {
+            if !(prefix.starts_with("http://") || prefix.starts_with("https://")) {
+                bail!("server.provide.fetch key {prefix:?} must be an http:// or https:// URL prefix");
+            }
+            match entry {
+                Provided::Fixture(path) => {
+                    let p = Path::new(path);
+                    let inside = !path.is_empty()
+                        && !p.is_absolute()
+                        && p.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+                    if !inside {
+                        bail!("server.provide.fetch {prefix:?}: fixture {path:?} must be a file inside the project");
+                    }
+                }
+                Provided::Fault(Fault { status: Some(s), error: None }) if (100..=599).contains(s) => {}
+                Provided::Fault(Fault { status: None, error: Some(_) }) => {}
+                Provided::Fault(_) => bail!(
+                    "server.provide.fetch {prefix:?}: a fault is {{ \"status\": 100-599 }} or {{ \"error\": \"reset\" }}"
+                ),
+            }
+        }
+        Ok(())
+    }
+
     pub fn worker_count(&self) -> usize {
         match self.workers {
             0 => std::thread::available_parallelism().map_or(1, |n| n.get()).min(8),
@@ -667,6 +787,7 @@ impl Project {
         config.build.check_target(target).with_context(|| format!("invalid {}", path.display()))?;
         config.check_alias_targets(&root).with_context(|| format!("invalid {}", path.display()))?;
         config.check_addons().with_context(|| format!("invalid {}", path.display()))?;
+        config.server.check().with_context(|| format!("invalid {}", path.display()))?;
         Ok(Self { root, config, target, mode })
     }
 
@@ -871,6 +992,41 @@ mod tests {
         assert!(target(r#"{"sourcemap":"inline"}"#, Target::SingleHtml).is_ok());
         assert!(target(r#"{"footer":"</Script>"}"#, Target::SingleHtml).is_err());
         assert!(target(r#"{"footer":"</Script>"}"#, Target::Server).is_ok());
+    }
+
+    #[test]
+    fn runtime_options_default_to_todays_behaviour_and_serialization() {
+        let d = ServerConfig::default();
+        assert!(d.request_scope && d.capabilities.is_none() && d.provide.is_none());
+        assert_eq!(d.stack_limit_kb, 8192);
+        // The build id hashes the serialized config: unset options must not change it.
+        let json = serde_json::to_string(&d).unwrap();
+        for key in ["requestScope", "capabilities", "stackLimitKb", "provide"] {
+            assert!(!json.contains(key), "{key} in {json}");
+        }
+        let parse = |j: &str| serde_json::from_str::<Config>(&format!(r#"{{"server":{j}}}"#));
+        let c = parse(
+            r#"{"requestScope":false,"capabilities":["fetch","timers"],"stackLimitKb":512,
+                "provide":{"fetch":{"https://a.test/":"f/a.json","https://b.test/":{"status":503},"https://c.test/":{"error":"reset"}}}}"#,
+        )
+        .unwrap();
+        assert!(c.server.check().is_ok());
+        assert_eq!(c.server.capabilities, Some(vec![Capability::Fetch, Capability::Timers]));
+        let checked = |j: &str| parse(j).unwrap().server.check();
+        for bad in [
+            r#"{"stackLimitKb":32}"#,
+            r#"{"stackLimitKb":100000}"#,
+            r#"{"provide":{"fetch":{"a.test/":"f.json"}}}"#,
+            r#"{"provide":{"fetch":{"https://a.test/":"/etc/passwd"}}}"#,
+            r#"{"provide":{"fetch":{"https://a.test/":"../up.json"}}}"#,
+            r#"{"provide":{"fetch":{"https://a.test/":{"status":700}}}}"#,
+            r#"{"provide":{"fetch":{"https://a.test/":{"status":503,"error":"reset"}}}}"#,
+            r#"{"provide":{"fetch":{"https://a.test/":{}}}}"#,
+        ] {
+            assert!(checked(bad).is_err(), "{bad}");
+        }
+        assert!(parse(r#"{"capabilities":["net"]}"#).is_err());
+        assert!(parse(r#"{"provide":{"fetch":{"https://a.test/":{"error":"timeout"}}}}"#).is_err());
     }
 
     #[test]

@@ -305,6 +305,7 @@ pub async fn check(project: &Project) -> Result<(Plan, Vec<String>)> {
             warnings.push(w);
         }
     }
+    warnings.extend(analyze::capability_report(project)?);
     Ok((plan, warnings))
 }
 
@@ -316,6 +317,8 @@ pub async fn build(project: &Project) -> Result<BuildResult> {
     if project.config.build.offline && project.target != Target::SingleHtml {
         bail!("--offline needs --target single-html (build.offline is set)");
     }
+    // Fake services never reach a production build.
+    crate::runtime::resolve_provide(project, !project.mode.is_dev())?;
     let plan = plan(project)?;
     wasm::compile(project).await?;
     let out_dir = project.out_dir();
@@ -505,15 +508,26 @@ async fn build_server(
     })
 }
 
-/// A one-off pool for build-time rendering (prerender, loaders, staticParams).
+/// A one-off pool for `forge run` and `forge test` (not production: `FORGE_SEED` applies).
 pub async fn build_pool(project: &Project, code: Arc<str>, workers: usize) -> Result<Pool> {
+    pool(project, code, workers, false).await
+}
+
+/// A one-off pool for build-time rendering (prerender, loaders, staticParams). Like `forge start`,
+/// a production build ignores `FORGE_SEED` unless `FORGE_DETERMINISTIC=1`.
+async fn render_pool(project: &Project, code: Arc<str>, workers: usize) -> Result<Pool> {
+    pool(project, code, workers, !project.mode.is_dev()).await
+}
+
+async fn pool(project: &Project, code: Arc<str>, workers: usize, production: bool) -> Result<Pool> {
     let s = &project.config.server;
     let limits = Limits {
-        memory_bytes: s.memory_limit_mb << 20,
         cpu: Duration::from_millis(s.cpu_ms.max(10_000)),
         timeout: Duration::from_millis(s.timeout_ms.max(60_000)),
+        ..Limits::from_config(s)
     };
-    let shared = Shared::new(code, limits, project.server_env(), s.allow_fetch.clone(), project.mode.is_dev());
+    let mut shared = Shared::new(code, limits, project.server_env(), s.allow_fetch.clone(), project.mode.is_dev());
+    shared.configure(project, production)?;
     Pool::start(Arc::new(shared), workers).await.context("loading the server bundle")
 }
 
@@ -674,7 +688,7 @@ async fn build_static(
         artifacts.push((p, n));
     }
 
-    let pool = build_pool(project, server_code.clone(), num_workers()).await?;
+    let pool = render_pool(project, server_code.clone(), num_workers()).await?;
     let mut jobs = Vec::new();
     for route in manifest.routes.iter().filter(|r| r.kind == RouteKind::Page) {
         for (path, params) in concrete_paths(&pool, route).await? {
@@ -793,7 +807,7 @@ async fn build_single(
     emit: impl Fn(Option<&str>) -> Result<generated::Generated>,
 ) -> Result<BuildResult> {
     let needs_engine = plan.routes.iter().any(|r| r.loader || (r.ssr && r.pattern == "/"));
-    let pool = if needs_engine { Some(build_pool(project, server_code.clone(), 1).await?) } else { None };
+    let pool = if needs_engine { Some(render_pool(project, server_code.clone(), 1).await?) } else { None };
 
     // Loader data is computed now and embedded: there is no server at runtime.
     let mut data = serde_json::Map::new();

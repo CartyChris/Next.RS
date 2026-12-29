@@ -6,79 +6,149 @@
   const g = globalThis;
   const host = g.__host;
   delete g.__host;
+
+  // Built-ins the runtime's own plumbing uses, captured before app code runs: app code that
+  // patches `Map.prototype.get` or `JSON.parse` must not see other requests' data go by.
+  const uncurry = (f) => Function.prototype.call.bind(f);
+  const MapGet = uncurry(Map.prototype.get);
+  const MapSet = uncurry(Map.prototype.set);
+  const MapDelete = uncurry(Map.prototype.delete);
+  const WeakMapGet = uncurry(WeakMap.prototype.get);
+  const WeakMapSet = uncurry(WeakMap.prototype.set);
+  const ArrayPush = uncurry(Array.prototype.push);
+  const ArraySlice = uncurry(Array.prototype.slice);
+  const ArrayFilter = uncurry(Array.prototype.filter);
+  const ArrayIncludes = uncurry(Array.prototype.includes);
+  const ArrayMap = uncurry(Array.prototype.map);
+  const PromiseThen = uncurry(g.Promise.prototype.then);
+  const JSONParse = JSON.parse;
+  const JSONStringify = JSON.stringify;
+
   // The server runtime claims the raw ops exactly once; app code never sees them.
   g.__forge_take_host = () => {
     delete g.__forge_take_host;
     host.op = op;
+    host.pipeBody = pipeBody;
+    host.intrinsics = { MapGet, MapSet, MapDelete, JSONParse, JSONStringify };
     return host;
   };
 
   // ---- async ops: Rust resolves them by id --------------------------------
+  // Captured now: app code that replaces the global cannot see or steer op promises.
+  const Promise = g.Promise;
   const pending = new Map();
   let opSeq = 0;
-  const op = (start) =>
-    new Promise((resolve, reject) => {
-      const id = ++opSeq;
-      pending.set(id, [resolve, reject]);
-      start(id);
-    });
+  // `start` registers the op in Rust and throws if the host refuses it (capabilities).
+  const op = (start) => {
+    const id = ++opSeq;
+    start(id);
+    return new Promise((resolve, reject) => MapSet(pending, id, [resolve, reject]));
+  };
   // Give up on an in-flight op: its promise rejects now and Rust drops the late result.
   const abortOp = (id, reason) => {
-    const p = pending.get(id);
+    const p = MapGet(pending, id);
     if (!p) return;
-    pending.delete(id);
+    MapDelete(pending, id);
     host.cancel(id);
     p[1](reason);
   };
+  // Rust takes these four off the global object before the server bundle runs.
   g.__forge_resolve = (id, ok, value) => {
-    const p = pending.get(id);
+    const p = MapGet(pending, id);
     if (!p) return;
-    pending.delete(id);
+    MapDelete(pending, id);
     if (ok) p[0](value);
     else p[1](new Error(value));
   };
 
   // ---- macrotasks + timers -------------------------------------------------
+  // Each task remembers the owner (request) that queued it; Rust runs them one at a time.
   let tasks = [];
-  g.__forge_tick = () => {
-    if (!tasks.length) return false;
-    const run = tasks;
-    tasks = [];
-    for (const task of run) {
-      try {
-        task();
-      } catch (e) {
-        g.console.error(e);
-      }
+  let head = 0;
+  const queue = (fn) => void ArrayPush(tasks, [host.owner(), fn]);
+  g.__forge_tick = () => (head < tasks.length ? tasks[head][0] : null);
+  g.__forge_run = () => {
+    const task = tasks[head];
+    tasks[head++] = undefined;
+    if (head === tasks.length) {
+      tasks = [];
+      head = 0;
     }
-    return true;
+    try {
+      task[1]();
+    } catch (e) {
+      g.console.error(e);
+    }
   };
-  const timers = new Set();
+  const timers = new Map(); // timer id -> [pending op id (0: queued as a task), owner tag]
+  const timerOf = new Map(); // op id -> timer id
+  // The request that owned these ops ended: timers never fire, other ops reject. With `keep`
+  // (live request tags), queued tasks of every other request are dropped too.
+  g.__forge_forget = (ids, keep) => {
+    for (let i = 0; i < ids.length; i++) {
+      const o = ids[i];
+      const p = MapGet(pending, o);
+      MapDelete(pending, o);
+      const t = MapGet(timerOf, o);
+      if (t !== undefined) {
+        MapDelete(timerOf, o);
+        if (MapGet(timers, t)?.[0] === o) MapDelete(timers, t);
+      } else p?.[1](Object.assign(new Error("cancelled: the request that started this work has ended"), { name: "AbortError" }));
+    }
+    if (keep) {
+      tasks = ArrayFilter(ArraySlice(tasks, head), (t) => t[0] === 0 || ArrayIncludes(keep, t[0]));
+      head = 0;
+    }
+  };
   let timerSeq = 0;
+  const sleep = (id, ms, who) => {
+    let o;
+    const p = op((x) => host.timer((o = x), ms));
+    MapSet(timers, id, [o, who]);
+    MapSet(timerOf, o, id);
+    return PromiseThen(p, () => MapDelete(timerOf, o));
+  };
   g.setTimeout = (fn, ms = 0, ...args) => {
     const id = ++timerSeq;
-    timers.add(id);
-    const fire = () => timers.delete(id) && fn(...args);
-    if (ms > 0) op((o) => host.timer(o, ms)).then(fire);
-    else tasks.push(fire);
+    ms = +ms || 0;
+    const fire = () => MapDelete(timers, id) && fn(...args);
+    if (ms > 0) PromiseThen(sleep(id, ms, host.owner()), fire);
+    else {
+      MapSet(timers, id, [0, host.owner()]);
+      queue(fire);
+    }
     return id;
   };
   g.setInterval = (fn, ms = 0, ...args) => {
     const id = ++timerSeq;
-    timers.add(id);
+    const every = Math.max(1, +ms || 0);
+    const who = host.owner();
     const tick = () => {
-      if (!timers.has(id)) return;
+      if (MapGet(timers, id) === undefined) return;
+      arm();
       fn(...args);
-      op((o) => host.timer(o, Math.max(1, ms))).then(tick);
     };
-    op((o) => host.timer(o, Math.max(1, ms))).then(tick);
+    const arm = () => PromiseThen(sleep(id, every, who), tick);
+    arm();
     return id;
   };
-  g.clearTimeout = g.clearInterval = (id) => void timers.delete(id);
+  // Timer ids are guessable: a request clears its own and module-level timers, not another's.
+  g.clearTimeout = g.clearInterval = (id) => {
+    const t = MapGet(timers, id);
+    if (t === undefined) return;
+    const o = t[0];
+    const done = o ? host.cancel(o) : 2; // 1 cancelled, 0 refused, 2 not running in Rust
+    if (done === 0 || (done === 2 && t[1] !== 0 && t[1] !== host.owner())) return;
+    MapDelete(timers, id);
+    if (o) {
+      MapDelete(timerOf, o);
+      MapDelete(pending, o);
+    }
+  };
   g.queueMicrotask ??= (fn) => void Promise.resolve().then(fn);
   g.MessageChannel = class MessageChannel {
     constructor() {
-      const port = (other) => ({ onmessage: null, postMessage: (data) => tasks.push(() => other().onmessage?.({ data })) });
+      const port = (other) => ({ onmessage: null, postMessage: (data) => queue(() => other().onmessage?.({ data })) });
       this.port1 = port(() => this.port2);
       this.port2 = port(() => this.port1);
     }
@@ -89,14 +159,25 @@
     if (typeof v === "string") return v;
     if (v instanceof Error) return `${v.name}: ${v.message}\n${v.stack ?? ""}`.trimEnd();
     try {
-      return JSON.stringify(v) ?? String(v);
+      return JSONStringify(v) ?? String(v);
     } catch {
       return String(v);
     }
   };
   const log = (level) => (...args) => host.log(level, args.map(show).join(" "));
   g.console = { log: log(0), info: log(0), debug: log(0), warn: log(1), error: log(2), trace: log(0) };
-  g.performance = { now: () => host.now(), timeOrigin: Date.now() };
+  // FORGE_SEED: the wall clock starts at a fixed epoch and advances in real time.
+  const epoch = host.epoch();
+  if (epoch != null) {
+    const RealDate = g.Date;
+    const now = () => Math.floor(epoch + host.now());
+    RealDate.now = now;
+    g.Date = new Proxy(RealDate, {
+      construct: (target, args, newTarget) => Reflect.construct(target, args.length ? args : [now()], newTarget),
+      apply: () => new RealDate(now()).toString(),
+    });
+  }
+  g.performance = { now: () => host.now(), timeOrigin: epoch ?? Date.now() };
   g.crypto = {
     getRandomValues(a) {
       new Uint8Array(a.buffer, a.byteOffset, a.byteLength).set(host.random(a.byteLength));
@@ -393,7 +474,6 @@
     #again = false;
     #ctrl;
     _locked = false;
-    _handle = null; // native upstream body, if this stream came from fetch()
 
     constructor(src = {}, strategy = {}) {
       this.#src = src;
@@ -559,8 +639,13 @@
   };
 
   // ---- fetch API ------------------------------------------------------------
+  let headerPairs;
   class Headers {
     #l = [];
+    static {
+      // Read without the (patchable) public iterator.
+      headerPairs = (h) => ArrayMap(h.#l, (e) => [e[0], e[1]]);
+    }
     constructor(init) {
       if (!init) return;
       for (const [k, v] of Symbol.iterator in init ? init : Object.entries(init)) this.append(k, v);
@@ -652,7 +737,7 @@
       return typeof this._body === "string" ? this._body : host.decode(await collect(this._body));
     }
     async json() {
-      return JSON.parse(await this.text());
+      return JSONParse(await this.text());
     }
   }
   class Response extends Body {
@@ -674,7 +759,7 @@
     static json(data, init = {}) {
       const headers = new Headers(init.headers);
       if (!headers.has("content-type")) headers.set("content-type", "application/json; charset=utf-8");
-      return new Response(JSON.stringify(data), { ...init, headers });
+      return new Response(JSONStringify(data), { ...init, headers });
     }
     static redirect(url, status = 302) {
       return new Response(null, { status, headers: { location: String(url) } });
@@ -696,12 +781,21 @@
   g.Response = Response;
 
   const dropper = g.FinalizationRegistry ? new g.FinalizationRegistry((handle) => host.drop(handle)) : null;
+  // Native upstream bodies of fetch() streams. Private: app code cannot name another body.
+  const upstream = new WeakMap();
+  // Stream an untouched upstream body straight to request `req` (false: not one).
+  const pipeBody = (req, stream) => {
+    const handle = WeakMapGet(upstream, stream);
+    if (handle === undefined || stream._locked) return false;
+    host.pipe(req, handle);
+    return true;
+  };
   g.fetch = async (input, init = {}) => {
     const req = new Request(input, init);
     const signal = req.signal;
     signal?.throwIfAborted();
     const body = req._body == null ? null : await collect(req._body);
-    const meta = JSON.stringify({ url: new URL(req.url).href, method: req.method, headers: [...req.headers] });
+    const meta = JSONStringify({ url: new URL(req.url).href, method: req.method, headers: headerPairs(req.headers) });
     let opId;
     const pendingResponse = op((o) => {
       opId = o;
@@ -711,11 +805,11 @@
     signal?.addEventListener("abort", onAbort);
     let parts;
     try {
-      parts = JSON.parse(await pendingResponse);
+      parts = JSONParse(await pendingResponse);
     } finally {
       signal?.removeEventListener("abort", onAbort);
     }
-    const [status, statusText, headers, handle, url] = parts;
+    const status = parts[0], statusText = parts[1], headers = parts[2], handle = parts[3], url = parts[4];
     const stream = new ReadableStream({
       async pull(c) {
         const chunk = await op((o) => host.read(o, handle));
@@ -724,7 +818,7 @@
       },
       cancel: () => host.drop(handle),
     });
-    stream._handle = handle;
+    WeakMapSet(upstream, stream, handle);
     dropper?.register(stream, handle);
     signal?.addEventListener("abort", () => stream.cancel(signal.reason));
     const res = new Response(stream, { status, statusText, headers });

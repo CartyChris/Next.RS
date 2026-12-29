@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::config::Capability;
 use anyhow::{Result, bail};
 use oxc::{
     allocator::Allocator,
@@ -263,6 +264,121 @@ impl<'a> Visit<'a> for Scan<'_> {
         }
         walk::walk_import_expression(self, it);
     }
+}
+
+/// Host op families (`server.capabilities`) a module appears to use. Best effort: it reads
+/// globals, `forge:*` imports and `env` lookups, so a shadowing local can over-report.
+pub fn capability_uses(file: &str, source: &str) -> Result<std::collections::BTreeSet<Capability>> {
+    let allocator = Allocator::default();
+    let source_type = SourceType::from_path(Path::new(file)).unwrap_or_else(|_| SourceType::tsx());
+    let parsed = Parser::new(&allocator, source, source_type).parse();
+    if parsed.fatal_error || parsed.diagnostics.has_errors() {
+        bail!("{file}: syntax error");
+    }
+    struct Uses(std::collections::BTreeSet<Capability>);
+    impl<'a> Visit<'a> for Uses {
+        fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+            match it.name.as_str() {
+                "fetch" => self.0.insert(Capability::Fetch),
+                "setTimeout" | "setInterval" => self.0.insert(Capability::Timers),
+                "crypto" => self.0.insert(Capability::Random),
+                _ => false,
+            };
+        }
+        fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
+            let object = match it.object.without_parentheses() {
+                Expression::Identifier(id) => Some(id.name.as_str()),
+                _ => None,
+            };
+            match (object, it.property.name.as_str()) {
+                (Some("Math"), "random") => {
+                    self.0.insert(Capability::Random);
+                }
+                (Some("process"), "env") => {}
+                (_, "env") if !matches!(it.object.without_parentheses(), Expression::ImportMeta(_)) => {
+                    self.0.insert(Capability::Env);
+                }
+                _ => {}
+            }
+            walk::walk_static_member_expression(self, it);
+        }
+        fn visit_binding_property(&mut self, it: &BindingProperty<'a>) {
+            if matches!(&it.key, PropertyKey::StaticIdentifier(k) if k.name == "env") {
+                self.0.insert(Capability::Env);
+            }
+            walk::walk_binding_property(self, it);
+        }
+        fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
+            let caps: &[Capability] = match it.source.value.as_str() {
+                Some("forge:cache") => &[Capability::Cache],
+                Some("forge:realtime") => &[Capability::Realtime],
+                Some("forge:ai") => &[Capability::Fetch],
+                Some("forge:n8n") => &[Capability::Fetch, Capability::Timers],
+                _ => &[],
+            };
+            self.0.extend(caps.iter().copied());
+        }
+    }
+    let mut uses = Uses(Default::default());
+    uses.visit_program(&parsed.program);
+    let exports_socket = analyze(file, source, Policy { allow_eval: true })?.has("socket");
+    if exports_socket {
+        uses.0.insert(Capability::Realtime);
+    }
+    Ok(uses.0)
+}
+
+/// `server.capabilities`: what app code appears to use against what it declares (best effort).
+pub fn capability_report(project: &crate::config::Project) -> Result<Vec<String>> {
+    let Some(declared) = &project.config.server.capabilities else { return Ok(Vec::new()) };
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if entry.file_name() != "node_modules" {
+                    walk(&path, out);
+                }
+            } else if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| matches!(e, "js" | "jsx" | "ts" | "tsx" | "mjs" | "mts"))
+            {
+                out.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&project.app_dir(), &mut files);
+    files.sort();
+    let mut first: std::collections::BTreeMap<Capability, String> = Default::default();
+    for file in files {
+        let rel = file.strip_prefix(&project.root).unwrap_or(&file).to_string_lossy().replace('\\', "/");
+        let source = std::fs::read_to_string(&file)?;
+        for cap in capability_uses(&rel, &source)? {
+            first.entry(cap).or_insert_with(|| rel.clone());
+        }
+    }
+    let list = |caps: &mut dyn Iterator<Item = Capability>| {
+        let mut v: Vec<&str> = caps.map(|c| c.as_str()).collect();
+        v.sort_unstable();
+        v.dedup();
+        if v.is_empty() { "nothing".to_string() } else { v.join(", ") }
+    };
+    let mut out = vec![format!(
+        "server.capabilities: uses {}; declares {}",
+        list(&mut first.keys().copied()),
+        list(&mut declared.iter().copied())
+    )];
+    for (cap, file) in &first {
+        if !declared.contains(cap) {
+            out.push(format!(
+                "server code appears to use `{}`, which server.capabilities does not declare ({file})",
+                cap.as_str()
+            ));
+        }
+    }
+    Ok(out)
 }
 
 /// A `new URL("./relative", import.meta.url)` expression: byte range and specifier.

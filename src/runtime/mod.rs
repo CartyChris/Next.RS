@@ -7,12 +7,13 @@
 //! Limits: a per-worker heap cap, a CPU budget per uninterrupted JS slice, and a wall-clock
 //! timeout per request. A worker that hits a hard limit is torn down and rebuilt.
 
+mod handles;
 mod host;
 
 use std::{
     collections::{HashMap, HashSet},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -20,10 +21,12 @@ use std::{
 
 use std::hash::{Hash, Hasher};
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail};
 use bytes::Bytes;
 use serde::Deserialize;
 use tokio::sync::{Notify, mpsc, oneshot};
+
+use crate::config::{Capability, Fault, Project, Provided};
 
 pub use host::HOST_JS;
 
@@ -36,7 +39,63 @@ pub struct Limits {
     pub memory_bytes: usize,
     pub cpu: Duration,
     pub timeout: Duration,
+    /// QuickJS stack limit (`server.stackLimitKb`).
+    pub stack_bytes: usize,
 }
+
+impl Limits {
+    pub fn from_config(s: &crate::config::ServerConfig) -> Self {
+        Self {
+            memory_bytes: s.memory_limit_mb << 20,
+            cpu: Duration::from_millis(s.cpu_ms),
+            timeout: Duration::from_millis(s.timeout_ms),
+            stack_bytes: s.stack_limit_kb << 10,
+        }
+    }
+}
+
+/// What server code may do, enforced by the host ops themselves.
+#[derive(Debug, Clone)]
+pub struct Policy {
+    /// `None`: every op family (no `server.capabilities`).
+    pub capabilities: Option<Vec<Capability>>,
+    /// Cancel a request's timers and fetches when its response ends.
+    pub request_scope: bool,
+    /// `eval` and the Function constructors exist at runtime.
+    pub allow_eval: bool,
+    /// `FORGE_SEED`: seeded randomness and a fixed clock epoch.
+    pub seed: Option<u64>,
+    /// `server.provide.fetch`, longest prefix first.
+    pub provide: Vec<(String, Fake)>,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self { capabilities: None, request_scope: true, allow_eval: false, seed: None, provide: Vec::new() }
+    }
+}
+
+impl Policy {
+    pub fn allows(&self, cap: Capability) -> bool {
+        self.capabilities.as_ref().is_none_or(|c| c.contains(&cap))
+    }
+
+    /// The canned answer for `url`, if a `server.provide.fetch` prefix matches it.
+    pub fn provided(&self, url: &str) -> Option<&Fake> {
+        self.provide.iter().find(|(prefix, _)| url.starts_with(prefix.as_str())).map(|(_, f)| f)
+    }
+}
+
+/// A canned `fetch()` answer (`server.provide.fetch`).
+#[derive(Debug, Clone)]
+pub enum Fake {
+    Body { bytes: Bytes, content_type: &'static str },
+    Status(u16),
+    Reset,
+}
+
+/// Clock epoch of deterministic runs: 2025-01-01T00:00:00Z.
+pub const SEEDED_EPOCH_MS: f64 = 1_735_689_600_000.0;
 
 pub type InvalidateHook = Box<dyn Fn(&str) + Send + Sync>;
 
@@ -47,6 +106,7 @@ pub struct Shared {
     pub env: HashMap<String, String>,
     pub allow_fetch: Vec<String>,
     pub dev: bool,
+    pub policy: Policy,
     pub cache: Mutex<KvCache>,
     #[cfg(feature = "fetch")]
     pub http: reqwest::Client,
@@ -72,16 +132,72 @@ impl Shared {
             env,
             allow_fetch,
             dev,
+            policy: Policy::default(),
             cache: Mutex::new(KvCache::default()),
             sockets: Sockets::default(),
             on_invalidate: Mutex::new(None),
         }
     }
 
+    /// Apply the project's runtime policy. `production` is `forge start` (a prod-mode server):
+    /// it refuses `server.provide` and ignores `FORGE_SEED` unless `FORGE_DETERMINISTIC=1`.
+    pub fn configure(&mut self, project: &Project, production: bool) -> Result<()> {
+        let s = &project.config.server;
+        self.policy.capabilities = s.capabilities.clone();
+        self.policy.request_scope = s.request_scope;
+        self.policy.allow_eval = project.config.security.allow_eval;
+        self.policy.seed = seed_from_env(production)?;
+        self.policy.provide = resolve_provide(project, production)?;
+        Ok(())
+    }
+
     /// May server code fetch this host? Patterns: exact host, `*.suffix`, or `*`.
     pub fn fetch_allowed(&self, host: &str) -> bool {
         host_allowed(&self.allow_fetch, host)
     }
+}
+
+fn seed_from_env(production: bool) -> Result<Option<u64>> {
+    let Ok(raw) = std::env::var("FORGE_SEED") else { return Ok(None) };
+    let seed: u64 = raw.trim().parse().map_err(|_| anyhow!("FORGE_SEED must be an unsigned integer (got {raw:?})"))?;
+    if production && std::env::var("FORGE_DETERMINISTIC").as_deref() != Ok("1") {
+        eprintln!("[forge] FORGE_SEED is ignored in production; set FORGE_DETERMINISTIC=1 to honour it");
+        return Ok(None);
+    }
+    Ok(Some(seed))
+}
+
+/// Read `server.provide.fetch` fixtures. Production refuses fake services outright.
+pub fn resolve_provide(project: &Project, production: bool) -> Result<Vec<(String, Fake)>> {
+    let Some(provide) = project.config.server.provide.as_ref().filter(|p| !p.fetch.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    if production {
+        bail!(
+            "server.provide is for `forge dev` and `forge test` only; production builds and `forge start` refuse it (remove it from forge.config.json)"
+        );
+    }
+    let mut out = Vec::new();
+    for (prefix, entry) in &provide.fetch {
+        let fake = match entry {
+            Provided::Fixture(rel) => {
+                let path = project.root.join(rel);
+                let real = path
+                    .canonicalize()
+                    .with_context(|| format!("server.provide.fetch {prefix:?}: fixture {rel} not found"))?;
+                if !real.starts_with(&project.root) {
+                    bail!("server.provide.fetch {prefix:?}: fixture {rel} is outside the project");
+                }
+                let bytes = std::fs::read(&real).with_context(|| format!("reading fixture {rel}"))?;
+                Fake::Body { bytes: bytes.into(), content_type: crate::server::mime(&real) }
+            }
+            Provided::Fault(Fault { status: Some(s), .. }) => Fake::Status(*s),
+            Provided::Fault(_) => Fake::Reset,
+        };
+        out.push((prefix.clone(), fake));
+    }
+    out.sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.len()));
+    Ok(out)
 }
 
 /// Redirects are re-checked against the allowlist so a 30x cannot escape it.
@@ -107,6 +223,20 @@ fn host_allowed(allow: &[String], host: &str) -> bool {
         let p = p.to_ascii_lowercase();
         p == "*" || p == host || p.strip_prefix("*.").is_some_and(|s| host.ends_with(&format!(".{s}")))
     })
+}
+
+/// Lock a process-wide mutex. A panic elsewhere while it was held must not take every worker down.
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Longest TTL the cache keeps (100 years): longer ones, `Infinity` included, are clamped.
+pub const MAX_TTL: Duration = Duration::from_secs(100 * 365 * 86_400);
+
+/// `now + ttl`, clamped so a huge TTL cannot overflow `Instant`.
+fn until(ttl: Duration) -> Instant {
+    let now = Instant::now();
+    now.checked_add(ttl.min(MAX_TTL)).unwrap_or(now)
 }
 
 /// Process-wide TTL cache behind `forge:cache`, with tag invalidation.
@@ -151,7 +281,7 @@ impl KvCache {
         for t in &tags {
             self.tags.entry(t.clone()).or_default().insert(key.clone());
         }
-        self.entries.insert(key, (value, Instant::now() + ttl, tags));
+        self.entries.insert(key, (value, until(ttl), tags));
     }
 
     /// Claim the right to compute `key` for up to `ttl`. False while another caller (on any
@@ -164,7 +294,7 @@ impl KvCache {
         if self.leases.len() >= Self::MAX_ENTRIES {
             self.leases.retain(|_, until| *until > now);
         }
-        self.leases.insert(key.to_string(), now + ttl);
+        self.leases.insert(key.to_string(), until(ttl));
         true
     }
 
@@ -330,6 +460,8 @@ pub(crate) enum Job {
     /// The client went away or the request timed out.
     Abort(u64),
     Socket(SocketJob),
+    #[cfg(test)]
+    Debug(oneshot::Sender<host::DebugCounts>),
 }
 
 pub(crate) enum SocketJob {
@@ -368,12 +500,12 @@ pub struct Sockets {
 
 impl Sockets {
     pub fn register(&self, sid: u64, worker: usize, tx: mpsc::Sender<WsOut>) {
-        self.entries.lock().unwrap().insert(sid, SocketEntry { tx, worker, topics: HashSet::new() });
+        lock(&self.entries).insert(sid, SocketEntry { tx, worker, topics: HashSet::new() });
     }
 
     pub fn unregister(&self, sid: u64) {
-        let Some(entry) = self.entries.lock().unwrap().remove(&sid) else { return };
-        let mut topics = self.topics.lock().unwrap();
+        let Some(entry) = lock(&self.entries).remove(&sid) else { return };
+        let mut topics = lock(&self.topics);
         for t in entry.topics {
             if let Some(set) = topics.get_mut(&t) {
                 set.remove(&sid);
@@ -386,7 +518,7 @@ impl Sockets {
 
     /// Queue a message. A client whose queue is full is too slow and gets disconnected.
     pub fn send(&self, sid: u64, out: WsOut) -> bool {
-        let entries = self.entries.lock().unwrap();
+        let entries = lock(&self.entries);
         let Some(entry) = entries.get(&sid) else { return false };
         match entry.tx.try_send(out) {
             Ok(()) => true,
@@ -402,17 +534,17 @@ impl Sockets {
     }
 
     pub fn subscribe(&self, sid: u64, topic: &str) {
-        let mut entries = self.entries.lock().unwrap();
+        let mut entries = lock(&self.entries);
         let Some(entry) = entries.get_mut(&sid) else { return };
         entry.topics.insert(topic.to_string());
-        self.topics.lock().unwrap().entry(topic.to_string()).or_default().insert(sid);
+        lock(&self.topics).entry(topic.to_string()).or_default().insert(sid);
     }
 
     pub fn unsubscribe(&self, sid: u64, topic: &str) {
-        if let Some(entry) = self.entries.lock().unwrap().get_mut(&sid) {
+        if let Some(entry) = lock(&self.entries).get_mut(&sid) {
             entry.topics.remove(topic);
         }
-        let mut topics = self.topics.lock().unwrap();
+        let mut topics = lock(&self.topics);
         if let Some(set) = topics.get_mut(topic) {
             set.remove(&sid);
             if set.is_empty() {
@@ -423,7 +555,7 @@ impl Sockets {
 
     /// Send to every subscriber of `topic` (optionally except one). Returns how many were reached.
     pub fn publish(&self, topic: &str, data: WsData, except: Option<u64>) -> usize {
-        let targets: Vec<u64> = match self.topics.lock().unwrap().get(topic) {
+        let targets: Vec<u64> = match lock(&self.topics).get(topic) {
             Some(set) => set.iter().copied().filter(|s| Some(*s) != except).collect(),
             None => return 0,
         };
@@ -431,16 +563,16 @@ impl Sockets {
     }
 
     pub fn subscribers(&self, topic: &str) -> usize {
-        self.topics.lock().unwrap().get(topic).map_or(0, HashSet::len)
+        lock(&self.topics).get(topic).map_or(0, HashSet::len)
     }
 
     pub fn count(&self) -> usize {
-        self.entries.lock().unwrap().len()
+        lock(&self.entries).len()
     }
 
     /// Close every socket, or every socket owned by one worker.
     pub fn close_all(&self, worker: Option<usize>, code: u16, reason: &str) {
-        for entry in self.entries.lock().unwrap().values() {
+        for entry in lock(&self.entries).values() {
             if worker.is_none_or(|w| w == entry.worker) {
                 let _ = entry.tx.try_send(WsOut::Close(code, reason.to_string()));
             }
@@ -507,7 +639,8 @@ impl Pool {
             let (s, f) = (shared.clone(), inflight.clone());
             std::thread::Builder::new()
                 .name(format!("forge-js-{i}"))
-                .stack_size(16 << 20)
+                // Room for QuickJS's own limit plus the Rust frames below it.
+                .stack_size((16 << 20).max(shared.limits.stack_bytes + (8 << 20)))
                 .spawn(move || host::run_worker(i, s, rx, f, ready_tx))
                 .context("spawning JS worker")?;
             pool.workers.push(Worker { tx, inflight });
@@ -539,7 +672,16 @@ impl Pool {
         let sink = Sink { tx, queued: queued.clone(), drained: drained.clone() };
         let worker = match worker {
             Some(i) => &self.workers[i % self.workers.len()],
-            None => self.workers.iter().min_by_key(|w| w.inflight.load(Ordering::Relaxed)).expect("pool has workers"),
+            // A worker whose thread has ended cannot answer: never pick it.
+            None => match self
+                .workers
+                .iter()
+                .filter(|w| !w.tx.is_closed())
+                .min_by_key(|w| w.inflight.load(Ordering::Relaxed))
+            {
+                Some(w) => w,
+                None => return Err(DispatchError::NoResponse),
+            },
         };
         let id = self.next_id();
         if worker.tx.send(Job::Request { id, request, body, sink }).is_err() {
@@ -587,6 +729,14 @@ impl Pool {
     pub fn inflight(&self) -> usize {
         self.workers.iter().map(|w| w.inflight.load(Ordering::Relaxed)).sum()
     }
+
+    /// What worker `i` still holds: ops in flight, live timer tasks, response bodies.
+    #[cfg(test)]
+    async fn debug_counts(&self, i: usize) -> host::DebugCounts {
+        let (tx, rx) = oneshot::channel();
+        self.workers[i].tx.send(Job::Debug(tx)).expect("worker alive");
+        rx.await.expect("worker answers")
+    }
 }
 
 #[cfg(test)]
@@ -609,11 +759,178 @@ mod tests {
         assert!(c.tags.is_empty());
     }
 
+    /// A raw server bundle: `kind` picks a handler, the reply is its return value as text.
+    const BUNDLE: &str = r#"
+const host = globalThis.__forge_take_host();
+globalThis.__forge_abort = () => {};
+globalThis.__forge_socket = () => {};
+const handlers = {
+  cycles() {
+    for (let i = 0; i < 10000; i++) clearTimeout(setTimeout(() => {}, 60000));
+    return "ok";
+  },
+  leak() {
+    setInterval(() => {}, 5);
+    setTimeout(() => {}, 60000);
+    return "leaked";
+  },
+  idle: () => "idle",
+  cache: () => String(host.cacheGet("k") ?? null),
+  panic: () => host.panic(),
+};
+globalThis.__forge_dispatch = (id, json) => {
+  const { kind } = JSON.parse(json);
+  host.head(id, JSON.stringify({ status: 200 }));
+  host.write(id, String(handlers[kind]()));
+  host.end(id);
+};
+setInterval(() => {}, 1000);
+"#;
+
+    fn raw_limits() -> Limits {
+        Limits {
+            memory_bytes: 64 << 20,
+            cpu: Duration::from_secs(2),
+            timeout: Duration::from_secs(5),
+            stack_bytes: 8 << 20,
+        }
+    }
+
+    async fn raw_pool_with(request_scope: bool, dev: bool) -> Pool {
+        let mut shared = Shared::new(BUNDLE, raw_limits(), HashMap::new(), Vec::new(), dev);
+        shared.policy.request_scope = request_scope;
+        Pool::start(Arc::new(shared), 1).await.unwrap()
+    }
+
+    async fn raw_pool(request_scope: bool) -> Pool {
+        raw_pool_with(request_scope, false).await
+    }
+
+    async fn call(pool: &Pool, kind: &str) -> String {
+        let reply = pool.dispatch(format!(r#"{{"kind":"{kind}"}}"#), None).await.unwrap();
+        String::from_utf8(reply.body.collect().await).unwrap()
+    }
+
+    #[tokio::test]
+    async fn cleared_timers_free_their_rust_task_and_op_entry() {
+        let pool = raw_pool(true).await;
+        let base = pool.debug_counts(0).await;
+        assert_eq!(base.timer_tasks, 1, "the module-level interval");
+        assert_eq!(call(&pool, "cycles").await, "ok");
+        let after = pool.debug_counts(0).await;
+        assert_eq!(after, base, "10k setTimeout/clearTimeout cycles leave nothing behind");
+    }
+
+    #[tokio::test]
+    async fn a_finished_request_leaves_no_timer_task() {
+        let pool = raw_pool(true).await;
+        assert_eq!(call(&pool, "leak").await, "leaked");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let c = pool.debug_counts(0).await;
+        assert_eq!((c.ops, c.timer_tasks), (1, 1), "only the module-level interval remains: {c:?}");
+
+        // Opt-out: the request's timers outlive it, as before.
+        let pool = raw_pool(false).await;
+        call(&pool, "leak").await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(pool.debug_counts(0).await.timer_tasks, 3);
+    }
+
+    #[tokio::test]
+    async fn a_panicking_worker_is_rebuilt() {
+        let pool = raw_pool(true).await;
+        if let Ok(reply) = pool.dispatch(r#"{"kind":"panic"}"#.into(), None).await {
+            reply.body.collect().await;
+        }
+        assert_eq!(call(&pool, "idle").await, "idle", "a fresh engine answers");
+    }
+
+    #[tokio::test]
+    async fn a_poisoned_shared_lock_does_not_take_workers_down() {
+        let pool = raw_pool(true).await;
+        let shared = pool.shared.clone();
+        let _ = std::thread::spawn(move || {
+            let _held = shared.cache.lock().unwrap();
+            panic!("poison the cache lock");
+        })
+        .join();
+        assert!(pool.shared.cache.is_poisoned());
+        assert_eq!(call(&pool, "cache").await, "null");
+        assert_eq!(call(&pool, "idle").await, "idle");
+    }
+
+    #[tokio::test]
+    async fn the_dev_path_log_forgets_requests_without_request_scope() {
+        let pool = raw_pool_with(false, true).await;
+        for _ in 0..3 {
+            assert_eq!(call(&pool, "idle").await, "idle");
+        }
+        assert_eq!(pool.debug_counts(0).await.paths, 0);
+    }
+
+    /// Raw host ops, as code holding them would call them: another request's body is off limits.
+    #[cfg(feature = "fetch")]
+    const OWNERS: &str = r#"
+const host = globalThis.__forge_take_host();
+globalThis.__forge_abort = () => {};
+globalThis.__forge_socket = () => {};
+let victim = null;
+const meta = JSON.stringify({ url: "https://api.test/x", method: "GET", headers: [] });
+const text = (b) => (b == null ? "null" : host.decode(b));
+const fetched = async () => JSON.parse(await host.op((o) => host.fetch(o, meta, null)))[3];
+const handlers = {
+  async victim() {
+    victim = await fetched();
+    await host.op((o) => host.timer(o, 300));
+    return text(await host.op((o) => host.read(o, victim)));
+  },
+  async thief(id) {
+    while (victim == null) await host.op((o) => host.timer(o, 5));
+    const read = await host.op((o) => host.read(o, victim)).then(text, (e) => e.message);
+    host.drop(victim);
+    host.head(id, JSON.stringify({ status: 200 }));
+    host.write(id, `${read}|`);
+    host.pipe(id, victim);
+    return null;
+  },
+  async mine(id) {
+    const h = await fetched();
+    host.head(id, JSON.stringify({ status: 200 }));
+    host.pipe(id, h);
+    return null;
+  },
+};
+globalThis.__forge_dispatch = (id, json) => {
+  (async () => {
+    const out = await handlers[JSON.parse(json).kind](id);
+    if (out !== null) {
+      host.head(id, JSON.stringify({ status: 200 }));
+      host.write(id, out);
+    }
+    host.end(id);
+  })();
+};
+"#;
+
+    #[cfg(feature = "fetch")]
+    #[tokio::test]
+    async fn body_ops_refuse_another_requests_body() {
+        let mut shared = Shared::new(OWNERS, raw_limits(), HashMap::new(), vec!["api.test".into()], false);
+        let body = Fake::Body { bytes: Bytes::from_static(b"secret"), content_type: "text/plain" };
+        shared.policy.provide = vec![("https://api.test/".into(), body)];
+        let pool = Pool::start(Arc::new(shared), 1).await.unwrap();
+        let (victim, thief) = tokio::join!(call(&pool, "victim"), call(&pool, "thief"));
+        assert!(!thief.contains("secret"), "read, drop or pipe reached the victim's body: {thief}");
+        assert!(thief.contains("belongs to another request"), "{thief}");
+        assert_eq!(victim, "secret");
+        assert_eq!(call(&pool, "mine").await, "secret", "a request still pipes its own body");
+    }
+
     #[test]
     fn fetch_allowlist() {
         let s = Shared::new(
             "",
-            Limits { memory_bytes: 0, cpu: Duration::ZERO, timeout: Duration::ZERO },
+            Limits { memory_bytes: 0, cpu: Duration::ZERO, timeout: Duration::ZERO, stack_bytes: 8 << 20 },
             HashMap::new(),
             vec!["api.example.com".into(), "*.openai.com".into()],
             false,
