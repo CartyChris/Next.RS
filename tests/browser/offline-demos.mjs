@@ -190,6 +190,7 @@ const kindOf = (file) => {
   if (name.startsWith("relay") || name.startsWith("ui-showcase")) return "relay";
   if (name.startsWith("beacon-course")) return "beacon-course";
   if (name.startsWith("ai-harness")) return "ai-harness";
+  if (name.startsWith("python-lab-pyodide")) return "python-lab-pyodide";
   if (name.startsWith("python-lab")) return "python-lab";
   if (name.startsWith("ai-studio")) return "ai-studio";
   if (name.startsWith("first-human-test")) return "first-human-test";
@@ -390,6 +391,20 @@ async function smokePython(ctx, page) {
   });
 }
 
+async function smokePyodide(ctx, page) {
+  await step(ctx, "CPython 3.14 (Pyodide 314.0.8) boots; print(sys.version), sum(range(10)) is 45", async () => {
+    await page.waitForFunction(() => /^CPython 3\.14\.\d+ \(Pyodide 314\.0\.8/.test(document.querySelector('[data-testid="interpreter"]')?.textContent ?? ""), null, { timeout: 120_000 });
+    const code = page.getByLabel("Python code");
+    const run = page.getByRole("button", { name: "Run", exact: true });
+    await code.fill("import sys\nprint(sys.version)");
+    await run.click();
+    await page.waitForFunction(() => /^3\.14\./.test(document.querySelector('[data-testid="output"]')?.textContent ?? ""), null, { timeout: BOOT_MS });
+    await code.fill("sum(range(10))");
+    await run.click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="value"]')?.textContent.trim() === "45", null, { timeout: BOOT_MS });
+  });
+}
+
 async function smokeStudio(ctx, page) {
   await step(ctx, "Run workflow, Interrupt", async () => {
     await page.getByLabel("Mock delay per word (ms)").fill("150");
@@ -460,8 +475,8 @@ async function smokePackLazy(ctx, page) {
   });
 }
 
-const SMOKE = { relay: smokeRelay, "beacon-course": smokeCourse, "ai-harness": smokeHarness, "python-lab": smokePython, "ai-studio": smokeStudio, "first-human-test": smokeFirstHuman, "module-worker": smokeModuleWorker, "pack-lazy": smokePackLazy };
-const CSP_WATCHED = new Set(["module-worker", "pack-lazy"]);
+const SMOKE = { relay: smokeRelay, "beacon-course": smokeCourse, "ai-harness": smokeHarness, "python-lab": smokePython, "python-lab-pyodide": smokePyodide, "ai-studio": smokeStudio, "first-human-test": smokeFirstHuman, "module-worker": smokeModuleWorker, "pack-lazy": smokePackLazy };
+const CSP_WATCHED = new Set(["module-worker", "pack-lazy", "python-lab-pyodide"]);
 
 async function runDemo(engine, browser, file, out) {
   const kind = kindOf(file), demo = basename(file, ".html");

@@ -1,5 +1,5 @@
 //! Module workers in one HTML file: `new Worker(new URL(...), { type: "module" })` whose code
-//! needs a module (top-level await, `import()` of its own code) runs as a module worker from a
+//! needs a module (top-level await) runs as a module worker from a
 //! `blob:` URL, with its lazy chunks. Proven in Node with test doubles (no browser here).
 
 mod common;
@@ -273,5 +273,32 @@ async fn workers_that_need_no_module_stay_classic() {
         Err(e) => format!("{e:#}"),
     };
     assert!(err.contains("plain.worker.js") && err.contains("top-level await"), "{err}");
+    std::fs::remove_dir_all(root).ok();
+}
+
+/// Regression (linux-lab, 42ed127): a `{ type: "module" }` worker whose only module feature is an
+/// `import()` of its own code builds classic, with the import inlined, as before module workers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_with_only_a_lazy_import_stays_classic() {
+    let root = project("module-worker-lazy-classic", &[]);
+    std::fs::remove_dir_all(&root).unwrap();
+    nextrs::scaffold::create(&root, "vanilla").unwrap();
+    let page = read(&root, "app/page.js");
+    let hook = r##"el.querySelector("#inc").addEventListener("click", onClick);"##;
+    let start = "new Worker(new URL(\"./lazy.worker.js\", import.meta.url), { type: \"module\" });";
+    write(&root, "app/page.js", &page.replacen(hook, &format!("{hook}\n  {start}"), 1));
+    write(
+        &root,
+        "app/lazy.worker.js",
+        "self.onmessage = async (e) => self.postMessage((await import(\"./gpu.js\")).run(e.data));\n",
+    );
+    write(&root, "app/gpu.js", "export function run(x) { return \"GPU_MARKER:\" + x; }\n");
+    build(&root, Target::SingleHtml).await.unwrap_or_else(|e| panic!("{e:#}"));
+    let html = read(&root, "dist/index.html");
+    assert_eq!(inspect_html(&html).unwrap().workers, 1);
+    let js = all_js(&html);
+    assert_eq!(js.matches("__forgeWorkerUrl(").count(), 1, "one classic worker");
+    assert!(!js.contains("__forgeModuleWorkerUrl("), "not a module worker");
+    assert_eq!(js.matches("GPU_MARKER").count(), 1, "the lazy import is inlined in the classic worker");
     std::fs::remove_dir_all(root).ok();
 }

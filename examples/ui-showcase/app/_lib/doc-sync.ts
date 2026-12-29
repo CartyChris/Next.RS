@@ -180,7 +180,11 @@ export function createDocSync<T>(options: DocSyncOptions<T>): DocSync<T> {
     set("error", errorOf(res.body, `saving failed (${res.status})`));
   }
 
+  // Signed out or stopped by the server: edits wait here until start() or signIn() succeeds.
+  const stopped = () => state.status === "signed-out" || state.status === "error";
+
   function flush(): Promise<void> {
+    if (stopped()) return Promise.resolve();
     if (running) {
       again = true;
       return running;
@@ -243,6 +247,7 @@ export function createDocSync<T>(options: DocSyncOptions<T>): DocSync<T> {
       }
       if (!saved.queued && text(mine) === saved.synced) return;
       queue(mine);
+      if (stopped()) return;
       return flush();
     },
     async signIn(passcode) {

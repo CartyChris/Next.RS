@@ -541,14 +541,11 @@ impl ForgePlugin {
             };
             let name = relative(Path::new(&self.root), &target.to_string_lossy());
             let built = Box::pin(bundle(nested.clone())).await;
-            // Single file: a `{ type: "module" }` worker whose code needs a module (top-level await,
-            // or an `import()` of its own code) is a module worker; every other worker stays classic.
+            // Single file: a `{ type: "module" }` worker whose code cannot be classic (top-level await)
+            // is a module worker; every other worker stays classic, its `import()`s inlined.
             let module = self.inline_assets
                 && module_worker
-                && match &built {
-                    Ok(b) => b.app_dynamic_imports.iter().any(|(_, s)| s.starts_with("./") || s.starts_with("../")),
-                    Err(e) => e.to_string().contains("top-level await"),
-                };
+                && matches!(&built, Err(e) if e.to_string().contains("top-level await"));
             if module {
                 let built = Box::pin(bundle(BundleSpec { split: true, classic: false, ..nested }))
                     .await

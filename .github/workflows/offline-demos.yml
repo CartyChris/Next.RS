@@ -54,6 +54,9 @@ jobs:
           build ui-showcase relay
           build ai-harness ai-harness
           build python-lab python-lab
+          # The Pyodide variant reuses python-lab's node_modules; its loader is vendored first.
+          node examples/python-lab/variants/pyodide/tools/vendor-pyodide.mjs
+          build python-lab/variants/pyodide python-lab-pyodide
           build ai-studio ai-studio
           build course beacon-course
           # npm ci-s variants/babylon and variants/rapier itself, then builds and checks every variant.

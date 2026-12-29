@@ -5,7 +5,7 @@ import { test } from "node:test";
 const { createDocSync } = await import("../app/_lib/doc-sync.ts");
 
 /** Test double: an in-memory /api/docs server with the real API's status codes. */
-function fakeServer({ passcode = "pw" } = {}) {
+function fakeServer({ passcode = "pw", configured = true } = {}) {
   const docs = new Map();
   let rev = 0;
   const server = {
@@ -25,6 +25,7 @@ function fakeServer({ passcode = "pw" } = {}) {
       server.calls.push({ url, method, headers, body: init.body, credentials: init.credentials });
       if (!server.up) throw new TypeError("Failed to fetch");
       const reply = (status, body, extra = {}) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...extra } });
+      if (!configured) return reply(503, { error: "document sync is not configured (set DOC_API_TOKEN and DOC_PASSCODE)" });
       if (url === "/api/docs/session") {
         if (JSON.parse(init.body).passcode !== passcode) return reply(401, { error: "wrong passcode" });
         server.signedIn = true;
@@ -195,4 +196,30 @@ test("a server copy newer than the app is an error, not data", async () => {
   await sync.start({});
   assert.equal(sync.state().status, "error");
   assert.match(sync.state().error ?? "", /version 7/);
+});
+
+test("a server without sync configured stops sync: later edits stay local and send nothing", async () => {
+  const server = fakeServer({ configured: false });
+  const storage = memoryStorage();
+  const sync = createDocSync({ id: "relay", version: 1, fetch: server.fetch, storage, online: () => true });
+  await sync.start({ n: 1 });
+  assert.equal(sync.state().status, "error");
+  assert.match(sync.state().error ?? "", /not configured/);
+  await sync.save({ n: 2 });
+  await sync.save({ n: 3 });
+  await sync.flush();
+  assert.deepEqual(server.calls.map((c) => c.method), ["GET"], "one request, no retries");
+  assert.deepEqual(JSON.parse(storage.m.get("forge:docsync:relay")).queued, { $forge: "doc", v: 1, data: { n: 3 } });
+  assert.equal(sync.state().status, "error");
+});
+
+test("signed out, edits wait for the passcode instead of being refused one by one", async () => {
+  const { server, sync } = setup({ signedIn: false });
+  await sync.start({ n: 1 });
+  await sync.save({ n: 2 });
+  await sync.flush();
+  assert.deepEqual(server.calls.map((c) => c.method), ["GET"]);
+  assert.equal(await sync.signIn("pw"), true);
+  assert.equal(sync.state().status, "synced");
+  assert.deepEqual(server.docs.get("relay").data, { n: 2 });
 });

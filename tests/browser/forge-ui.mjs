@@ -53,7 +53,7 @@ async function withForgeServer(check) {
   child.stderr.on("data", (chunk) => { output += chunk; });
   try {
     for (let attempt = 0; attempt < 100 && child.exitCode === null; attempt++) {
-      const ready = await fetch(`${base}/health/live`, { signal: AbortSignal.timeout(250) }).catch(() => null);
+      const ready = await fetch(`${base}/health/ready`, { signal: AbortSignal.timeout(250) }).catch(() => null);
       if (ready?.ok) {
         await ready.body?.cancel();
         await check(`${base}/`);
@@ -752,9 +752,19 @@ async function checkTarget(browser, target, url) {
     const errors = [];
     const network = [];
     page.on("pageerror", (err) => errors.push(err.message));
+    // The showcase's /api/docs answers 503 when sync is not configured (as here): the page may log
+    // that for its first GET; any other 503, and any save after it, is an error.
+    const syncUnavailable = [];
+    const logged503 = [];
+    page.on("response", (response) => {
+      if (response.status() === 503 && new URL(response.url()).pathname.startsWith("/api/docs/")) {
+        syncUnavailable.push(`${response.request().method()} ${response.url()}`);
+      }
+    });
     page.on("console", (message) => {
-      if (message.text().startsWith("[forge] hydration") ||
-          (message.type() === "error" && !message.text().includes("404"))) errors.push(message.text());
+      const text = message.text();
+      if (message.type() === "error" && /status of 503\b/.test(text)) logged503.push(text);
+      else if (text.startsWith("[forge] hydration") || (message.type() === "error" && !text.includes("404"))) errors.push(text);
     });
     if (offline) {
       await page.route(/^https?:/i, (route) => route.abort());
@@ -793,6 +803,9 @@ async function checkTarget(browser, target, url) {
     await checkGallery(page, target, offline);
 
     assert.deepEqual(errors, [], `${target} emitted page or hydration errors`);
+    assert.ok(logged503.length <= syncUnavailable.length, `${target} logged 503s not from the sync API: ${logged503} / ${syncUnavailable}`);
+    assert.deepEqual(syncUnavailable.filter((r) => !r.startsWith("GET ")), [], `${target} kept saving after sync stopped`);
+    if (target !== "server") assert.deepEqual(syncUnavailable, [], `${target} called the server-only sync API`);
     assert.deepEqual(network, [], `${target} requested network assets`);
     console.log(`${engine} ${target}: pre-JavaScript content, theme, reflow, tabs, dialog, form, and navigation, and the component gallery passed${offline ? "; no network requests" : ""}.`);
   } finally {
