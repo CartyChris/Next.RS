@@ -23,7 +23,8 @@ use notify::RecursiveMode;
 use tokio::sync::broadcast;
 
 use super::dev;
-use crate::{build::html, render};
+// Both values are replaced whole, so after a panic the one in the lock is still sound.
+use crate::{build::html, render, runtime::lock};
 
 #[derive(Clone)]
 pub struct SingleServer {
@@ -70,8 +71,8 @@ impl SingleServer {
             Ok(p) => crate::build::bundle::content_hash(p.as_bytes()),
             Err(e) => format!("error-{}", crate::build::bundle::content_hash(e.as_bytes())),
         };
-        *self.inner.page.lock().unwrap() = page.map(Into::into).map_err(Into::into);
-        let mut current = self.inner.id.lock().unwrap();
+        *lock(&self.inner.page) = page.map(Into::into).map_err(Into::into);
+        let mut current = lock(&self.inner.id);
         if *current != id {
             *current = id.clone();
             let _ = self.inner.live.send(id);
@@ -87,13 +88,13 @@ async fn handle(State(server): State<SingleServer>, req: Request) -> Response {
     let path = req.uri().path();
     match path {
         "/_forge/live" => {
-            let current = server.inner.id.lock().unwrap().clone();
+            let current = lock(&server.inner.id).clone();
             dev::live_stream(server.inner.live.subscribe(), current)
         }
         "/_forge/live.js" => dev::live_script(),
         // Single files route with `#/…`: every page is `/`.
         "/" | "/index.html" => {
-            let page = server.inner.page.lock().unwrap().clone();
+            let page = lock(&server.inner.page).clone();
             let (status, body) = match page {
                 Ok(p) => (StatusCode::OK, with_live_reload(&p)),
                 Err(e) => (
@@ -156,7 +157,7 @@ where
             rebuild().await;
         }
     });
-    axum::serve(listener, server.router()).await?;
+    axum::serve(listener, server.router().into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
     Ok(())
 }
 
@@ -200,6 +201,26 @@ pub async fn run_project_on(root: PathBuf, listener: tokio::net::TcpListener) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_poisoned_lock_does_not_stop_the_dev_server() {
+        let server = SingleServer::new();
+        server.set(Ok("<p>one</p>".into()));
+        let s = server.clone();
+        let _ = std::thread::spawn(move || {
+            let _page = s.inner.page.lock().unwrap();
+            let _id = s.inner.id.lock().unwrap();
+            panic!("poison for the test");
+        })
+        .join();
+        assert!(server.inner.page.is_poisoned() && server.inner.id.is_poisoned());
+        server.set(Ok("<p>two</p>".into()));
+        let req = Request::builder().uri("/").body(Body::empty()).unwrap();
+        let res = handle(State(server.clone()), req).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("<p>two</p>"));
+    }
 
     #[test]
     fn live_reload_goes_before_the_end_of_body() {

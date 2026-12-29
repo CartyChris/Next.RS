@@ -20,7 +20,9 @@ export type ThemeToken =
   | "font" | "font-mono" | "font-display"
   | "bg" | "surface" | "surface-raised" | "subtle" | "edge" | "control-edge" | "text" | "muted"
   | "focus" | "accent" | "accent-hover" | "on-accent" | "accent-soft" | "accent-text"
-  | "radius" | "radius-panel" | "shadow" | "shadow-raised" | "control-size";
+  | "radius" | "radius-panel" | "shadow" | "shadow-raised" | "control-size"
+  /** With `surface="glass"`: the inset shadow that lights each pane's edge, and how strongly the backdrop is tinted (1 = default). */
+  | "glass-rim" | "glass-tint";
 export type ThemeTokens = Partial<Record<ThemeToken, string>>;
 
 const ACCENTS: readonly string[] = ["ember", "violet", "cobalt", "verdigris", "gold", "rose", "steel"];
@@ -28,7 +30,7 @@ const ACCENTS: readonly string[] = ["ember", "violet", "cobalt", "verdigris", "g
 export interface ThemeProps extends ComponentPropsWithRef<"div"> {
   /**
    * A named look from the catalog (`themes`): `"forge"`, `"liquid-glass"`, `"graphite"`,
-   * `"paper"`, `"clinic"`, `"midnight"`, `"terminal"`, `"arcade"`. Other props override it.
+   * `"paper"`, `"clinic"`, `"midnight"`, `"terminal"`, `"arcade"`, `"rust-glass"`. Other props override it.
    */
   preset?: string;
   /** `glass` draws panels translucent, blurring what is behind them. */

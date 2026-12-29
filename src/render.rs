@@ -21,6 +21,9 @@ pub struct Request<'a> {
     pub headers: &'a [(String, String)],
     pub nonce: &'a str,
     pub stream: bool,
+    /// The TCP peer's IP address (API and socket routes only; `None` without a socket).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_address: Option<String>,
 }
 
 pub fn params_json(params: &Params) -> serde_json::Map<String, serde_json::Value> {

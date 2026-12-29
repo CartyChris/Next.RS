@@ -12,16 +12,22 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 use base64::Engine as _;
 use rolldown::{
-    Bundler, BundlerOptions, InputItem, ModuleType, OutputFormat, Platform, RawMinifyOptions, SourceMapType, TsConfig,
+    AddonOutputOption, Bundler, BundlerOptions, CodeSplittingMode, InnerOptions, InputItem, IsExternal,
+    ManualCodeSplittingOptions, MatchGroup, MatchGroupName, MatchGroupTest, ModuleSideEffects, ModuleType,
+    OutputFormat, Platform, RawCompressOptions, RawMangleOptions, RawMinifyOptions, RawMinifyOptionsDetailed,
+    ResolveOptions, SourceMapType, TreeshakeOptions, TsConfig,
     plugin::{
         HookLoadArgs, HookLoadOutput, HookLoadReturn, HookResolveIdArgs, HookResolveIdOutput, HookResolveIdReturn,
         HookTransformArgs, HookTransformOutput, HookTransformReturn, HookUsage, Plugin, PluginContext,
-        SharedLoadPluginContext, SharedTransformPluginContext,
+        PluginContextResolveOptions, SharedLoadPluginContext, SharedTransformPluginContext,
     },
 };
 use rolldown_common::{Output, side_effects::HookSideEffects};
 
-use super::analyze::{Policy, Violation, analyze, find_asset_urls, is_internal_specifier};
+use super::analyze::{
+    FOLD_PATH_CASE, Policy, Violation, analyze, find_asset_urls, is_internal_specifier, path_is_under,
+};
+use crate::config::{ChunkGroup, LegalComments, Minify, ResolveConfig, Sourcemap, Treeshake};
 
 pub const STATIC_PREFIX: &str = "/_forge/static/";
 
@@ -74,8 +80,8 @@ pub struct BundleSpec {
     pub root: PathBuf,
     pub inputs: Vec<(String, PathBuf)>,
     pub side: Side,
-    pub minify: bool,
-    pub sourcemap: bool,
+    pub minify: Minify,
+    pub sourcemap: Sourcemap,
     /// Split dynamic imports into chunks. Off = one file.
     pub split: bool,
     /// Asset imports become data URLs instead of files.
@@ -93,6 +99,120 @@ pub struct BundleSpec {
     pub depth: u8,
     /// Emit a classic script (IIFE) instead of an ES module.
     pub classic: bool,
+    /// The `build.*` Rolldown options from forge.config.json.
+    pub rolldown: Arc<RolldownOptions>,
+}
+
+/// Rolldown options passed through from `build.*`. Defaults leave Rolldown's own defaults.
+#[derive(Debug, Clone, Default)]
+pub struct RolldownOptions {
+    pub legal_comments: Option<LegalComments>,
+    /// Entry builds only (not nested worker builds).
+    pub banner: Option<String>,
+    pub footer: Option<String>,
+    pub external: Vec<String>,
+    /// Alias targets already absolute when they were project-relative paths.
+    pub resolve: Option<ResolveConfig>,
+    pub chunks: Vec<ChunkGroup>,
+    pub treeshake: Option<Treeshake>,
+}
+
+impl BundleSpec {
+    /// Rolldown's options for this build.
+    fn options(&self) -> Result<BundlerOptions> {
+        let r = &self.rolldown;
+        let (minify, keep_names) = match self.minify {
+            Minify::Bool(on) => (RawMinifyOptions::Bool(on), None),
+            Minify::Options(o) => (
+                RawMinifyOptions::Object(Box::new(RawMinifyOptionsDetailed {
+                    mangle: o.mangle.then(RawMangleOptions::default),
+                    mangle_properties: None,
+                    compress: o.compress.then(RawCompressOptions::default),
+                    remove_whitespace: o.remove_whitespace,
+                    ascii_only: false,
+                    legal_comments: None,
+                })),
+                o.keep_names.then_some(true),
+            ),
+        };
+        let code_splitting = if self.split && !r.chunks.is_empty() {
+            let mut groups = Vec::with_capacity(r.chunks.len());
+            for g in &r.chunks {
+                let test = rolldown_utils::js_regex::HybridRegex::new(&g.test)
+                    .map_err(|e| anyhow!("build.chunks `{}`: invalid test regex: {e}", g.name))?;
+                groups.push(MatchGroup {
+                    name: MatchGroupName::Static(g.name.clone()),
+                    test: Some(MatchGroupTest::Regex(test)),
+                    priority: g.priority,
+                    ..Default::default()
+                });
+            }
+            CodeSplittingMode::Advanced(ManualCodeSplittingOptions { groups: Some(groups), ..Default::default() })
+        } else {
+            CodeSplittingMode::Bool(self.split)
+        };
+        let resolve = r.resolve.as_ref().map(|c| ResolveOptions {
+            condition_names: (!c.conditions.is_empty()).then(|| c.conditions.clone()),
+            main_fields: c.main_fields.clone(),
+            alias: (!c.alias.is_empty())
+                .then(|| c.alias.iter().map(|(from, to)| (from.clone(), vec![Some(to.clone())])).collect()),
+            ..Default::default()
+        });
+        let top = self.depth == 0;
+        Ok(BundlerOptions {
+            input: Some(
+                self.inputs
+                    .iter()
+                    .map(|(name, path)| InputItem {
+                        name: Some(name.clone()),
+                        import: path.to_string_lossy().into_owned(),
+                    })
+                    .collect(),
+            ),
+            cwd: Some(self.root.clone()),
+            platform: Some(Platform::Browser),
+            format: Some(if self.classic { OutputFormat::Iife } else { OutputFormat::Esm }),
+            entry_filenames: Some(
+                if self.side == Side::Server { "[name].js".to_string() } else { "[name].[hash].js".to_string() }.into(),
+            ),
+            chunk_filenames: Some("chunks/[name].[hash].js".to_string().into()),
+            minify: Some(minify),
+            keep_names,
+            sourcemap: match self.sourcemap {
+                Sourcemap::Off => None,
+                Sourcemap::File => Some(SourceMapType::File),
+                Sourcemap::Inline => Some(SourceMapType::Inline),
+                Sourcemap::Hidden => Some(SourceMapType::Hidden),
+            },
+            define: Some(self.define.iter().cloned().collect()),
+            tsconfig: Some(TsConfig::Auto(true)),
+            code_splitting: Some(code_splitting),
+            // Rolldown (1.3.2, still 1.6.0) can move its runtime helpers into a shared chunk that then
+            // runs before chunks that come first in source order (tests/babylon_split.rs).
+            // Strict order keeps source order; on-demand wrapping wraps only the modules that need it.
+            strict_execution_order: self.split.then_some(true),
+            experimental: self
+                .split
+                .then(|| rolldown_common::ExperimentalOptions { on_demand_wrapping: Some(true), ..Default::default() }),
+            legal_comments: r.legal_comments.map(|l| match l {
+                LegalComments::None => rolldown::LegalComments::None,
+                LegalComments::Inline => rolldown::LegalComments::Inline,
+            }),
+            post_banner: r.banner.clone().filter(|_| top).map(|b| AddonOutputOption::String(Some(b))),
+            post_footer: r.footer.clone().filter(|_| top).map(|f| AddonOutputOption::String(Some(f))),
+            external: (!r.external.is_empty()).then(|| IsExternal::from(r.external.clone())),
+            resolve,
+            treeshake: match r.treeshake {
+                None => TreeshakeOptions::default(),
+                Some(Treeshake::Bool(on)) => TreeshakeOptions::Boolean(on),
+                Some(Treeshake::Options(o)) => TreeshakeOptions::Option(InnerOptions {
+                    module_side_effects: ModuleSideEffects::Boolean(o.module_side_effects),
+                    ..Default::default()
+                }),
+            },
+            ..Default::default()
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -104,7 +224,9 @@ pub struct Chunk {
     pub is_entry: bool,
     /// The module this chunk was created for (entry or dynamic-import target).
     pub facade: Option<String>,
+    /// Chunks this one imports statically / with `import()` (file names).
     pub imports: Vec<String>,
+    pub dynamic_imports: Vec<String>,
     pub modules: Vec<(String, usize)>,
 }
 
@@ -116,6 +238,8 @@ pub struct Bundle {
     /// Extra output files (`assets/…`): `(relative path, bytes)`.
     pub files: Vec<(String, Vec<u8>)>,
     pub warnings: Vec<String>,
+    /// `import("…")` in app modules (not packages, not Forge's own): `(importer id, specifier)`.
+    pub app_dynamic_imports: Vec<(String, String)>,
 }
 
 impl Bundle {
@@ -151,35 +275,19 @@ pub async fn bundle(spec: BundleSpec) -> Result<Bundle> {
         inline_assets: spec.inline_assets,
         scan: spec.scan,
         root: spec.root.to_string_lossy().into_owned(),
-        generated_dir: spec.generated_dir.to_string_lossy().into_owned(),
+        // Canonical, as the resolver's module ids are.
+        generated_dir: std::fs::canonicalize(&spec.generated_dir)
+            .unwrap_or_else(|_| spec.generated_dir.clone())
+            .to_string_lossy()
+            .into_owned(),
         state: state.clone(),
     };
 
-    let options = BundlerOptions {
-        input: Some(
-            spec.inputs
-                .iter()
-                .map(|(name, path)| InputItem { name: Some(name.clone()), import: path.to_string_lossy().into_owned() })
-                .collect(),
-        ),
-        cwd: Some(spec.root.clone()),
-        platform: Some(Platform::Browser),
-        format: Some(if spec.classic { OutputFormat::Iife } else { OutputFormat::Esm }),
-        entry_filenames: Some(
-            if spec.side == Side::Server { "[name].js".to_string() } else { "[name].[hash].js".to_string() }.into(),
-        ),
-        chunk_filenames: Some("chunks/[name].[hash].js".to_string().into()),
-        minify: Some(RawMinifyOptions::Bool(spec.minify)),
-        sourcemap: spec.sourcemap.then_some(SourceMapType::File),
-        define: Some(spec.define.iter().cloned().collect()),
-        tsconfig: Some(TsConfig::Auto(true)),
-        code_splitting: Some(rolldown::CodeSplittingMode::Bool(spec.split)),
-        ..Default::default()
-    };
+    let options = spec.options()?;
 
     let mut bundler = Bundler::with_plugins(options, vec![<ForgePlugin as Plugin>::new_shared(plugin)])
         .map_err(|e| anyhow!("{e}"))?;
-    let result = bundler.generate().await;
+    let result = catch_bundler_panic(bundler.generate()).await?;
     let _ = bundler.close().await;
     let mut state = std::mem::take(&mut *state.lock().unwrap());
 
@@ -199,7 +307,8 @@ pub async fn bundle(spec: BundleSpec) -> Result<Bundle> {
         let lines: Vec<String> = unresolved.iter().map(|w| format!("  {}{}", w.trim(), node_hint(w))).collect();
         bail!("unresolved imports (missing `npm install`?):\n{}", lines.join("\n"));
     }
-    let mut out = Bundle { warnings, ..Default::default() };
+    let mut out =
+        Bundle { warnings, app_dynamic_imports: std::mem::take(&mut state.dynamic_imports), ..Default::default() };
     let mut maps: HashMap<String, String> = HashMap::new();
     for item in output.assets {
         match item {
@@ -212,6 +321,7 @@ pub async fn bundle(spec: BundleSpec) -> Result<Bundle> {
                     is_entry: c.is_entry,
                     facade: c.facade_module_id.as_ref().map(|m| m.to_string()),
                     imports: c.imports.iter().map(|s| s.to_string()).collect(),
+                    dynamic_imports: c.dynamic_imports.iter().map(|s| s.to_string()).collect(),
                     modules: c
                         .modules
                         .keys
@@ -236,21 +346,46 @@ pub async fn bundle(spec: BundleSpec) -> Result<Bundle> {
         if let Some(map) = maps.remove(&format!("{}.map", chunk.file)) {
             chunk.map = Some(map);
         }
+        if spec.sourcemap == Sourcemap::Inline {
+            // Already in the code as a data: URL; no map file.
+            chunk.map = None;
+        }
     }
 
     // Stylesheets in the order their modules execute, entry chunk first.
     let mut seen = std::collections::HashSet::new();
     for chunk in &out.chunks {
         for (id, _) in &chunk.modules {
-            if let Some(css) = state.css.get(id) {
-                if seen.insert(id.clone()) {
-                    out.css.push_str(&format!("/* {} */\n{}\n", relative(&spec.root, id), css.trim_end()));
-                }
+            if let Some(css) = state.css.get(id)
+                && seen.insert(id.clone())
+            {
+                out.css.push_str(&format!("/* {} */\n{}\n", relative(&spec.root, id), css.trim_end()));
             }
         }
     }
     out.files.extend(std::mem::take(&mut state.assets));
     Ok(out)
+}
+
+/// A panic inside Rolldown (a bundler bug) becomes a build error instead of crashing forge.
+async fn catch_bundler_panic<T>(generate: impl std::future::Future<Output = T>) -> Result<T> {
+    use futures_util::FutureExt as _;
+    std::panic::AssertUnwindSafe(generate).catch_unwind().await.map_err(|panic| {
+        let message = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or("no message");
+        let mut short: String = message.chars().take(400).collect();
+        if short.len() < message.len() {
+            short.push('…');
+        }
+        anyhow!(
+            "the bundler (Rolldown) crashed in its generate stage (code splitting and chunk linking): {short}\n  \
+             This is a Rolldown bug, not an error in your code. Workaround: set \"build\": {{ \"codeSplitting\": false }} \
+             in forge.config.json to bundle without lazy chunks."
+        )
+    })
 }
 
 const NODE_BUILTINS: &[&str] = &[
@@ -321,28 +456,14 @@ pub fn content_hash(bytes: &[u8]) -> String {
     hash.to_hex()[..10].to_string()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn plugin_errors_are_unwrapped() {
-        let raw = "Something went wrong inside rolldown, please report this problem at https://github.com/rolldown/rolldown/issues.\nplugin `forge` threw an error\n\nCaused by:\n    remote import `https://x` (in app/page.tsx) is denied\n\nStack backtrace:\n   0: foo";
-        assert_eq!(clean_diagnostic(raw), "remote import `https://x` (in app/page.tsx) is denied");
-        assert_eq!(clean_diagnostic("  [UNRESOLVED_IMPORT] x  "), "[UNRESOLVED_IMPORT] x");
-        assert!(node_hint("Could not resolve 'node:fs' in a.js").contains("Node.js built-in"));
-        assert!(node_hint("Could not resolve 'fs/promises' in a.js").contains("Node.js built-in"));
-        assert_eq!(node_hint("Could not resolve 'lodash' in a.js"), "");
-    }
-}
-
 #[derive(Debug, Default)]
 struct PluginState {
     css: HashMap<String, String>,
-    /// `new URL(...)` replacements already computed, by target file.
-    urls: HashMap<PathBuf, String>,
+    /// `new URL(...)` replacements already computed, by target file and whether a module worker starts it.
+    urls: HashMap<(PathBuf, bool), String>,
     assets: BTreeMap<String, Vec<u8>>,
     violations: Vec<Violation>,
+    dynamic_imports: Vec<(String, String)>,
 }
 
 #[derive(Debug)]
@@ -374,11 +495,19 @@ impl ForgePlugin {
 
     /// The replacement for `new URL("./target", import.meta.url)`: scripts become separately
     /// bundled worker files, anything else an asset; single-file builds inline both.
-    async fn url_expression(&self, target: &Path, importer: &str) -> anyhow::Result<String> {
+    /// `module_worker`: the URL is the first argument of `new Worker(…, { type: "module" })`.
+    async fn url_expression(&self, target: &Path, importer: &str, module_worker: bool) -> anyhow::Result<String> {
         let from = relative(Path::new(&self.root), importer);
         let target =
             target.canonicalize().map_err(|_| anyhow!("{from}: `new URL()` target {} not found", target.display()))?;
-        if let Some(done) = self.state.lock().unwrap().urls.get(&target) {
+        if self.in_generated(&target.to_string_lossy()) && !self.in_generated(importer) {
+            bail!(
+                "{from}: `new URL()` target {} is one of Forge's generated files, which cannot be imported from app code",
+                relative(Path::new(&self.root), &target.to_string_lossy())
+            );
+        }
+        let key = (target.clone(), module_worker);
+        if let Some(done) = self.state.lock().unwrap().urls.get(&key) {
             return Ok(done.clone());
         }
         let ext = extension(&target.to_string_lossy()).to_ascii_lowercase();
@@ -410,10 +539,20 @@ impl ForgePlugin {
                 classic: self.inline_assets,
                 ..(*self.spec).clone()
             };
-            let built = Box::pin(bundle(nested))
-                .await
-                .map_err(|e| anyhow!("worker {}: {e}", relative(Path::new(&self.root), &target.to_string_lossy())))?;
-            let code = built.entry(&stem).map(|c| c.code.clone()).unwrap_or_default();
+            let name = relative(Path::new(&self.root), &target.to_string_lossy());
+            let built = Box::pin(bundle(nested.clone())).await;
+            // Single file: a `{ type: "module" }` worker whose code cannot be an IIFE (top-level await)
+            // is bundled as one ES module (its `import()`s inlined, as in every classic worker) and
+            // run as a classic worker (chunks::classic_host).
+            let module = self.inline_assets
+                && module_worker
+                && matches!(&built, Err(e) if e.to_string().contains("top-level await"));
+            let built = if module { Box::pin(bundle(BundleSpec { classic: false, ..nested })).await } else { built };
+            let built = built.map_err(|e| anyhow!("worker {name}: {e}"))?;
+            let mut code = built.entry(&stem).map(|c| c.code.clone()).unwrap_or_default();
+            if module {
+                code = super::chunks::classic_host(&code).map_err(|e| anyhow!("worker {name}: {e}"))?;
+            }
             let mut state = self.state.lock().unwrap();
             state.assets.extend(built.files);
             if self.inline_assets {
@@ -424,12 +563,23 @@ impl ForgePlugin {
                 format!("new URL({}, import.meta.url)", serde_json::to_string(&format!("{STATIC_PREFIX}{name}"))?)
             }
         };
-        self.state.lock().unwrap().urls.insert(target, expr.clone());
+        self.state.lock().unwrap().urls.insert(key, expr.clone());
         Ok(expr)
     }
 
     fn is_app_module(&self, id: &str) -> bool {
-        id.starts_with(&self.root) && !id.contains("/node_modules/") && !id.starts_with(&self.generated_dir)
+        id.starts_with(&self.root) && !id.contains("/node_modules/") && !self.in_generated(id)
+    }
+
+    /// Whether a module id is one of Forge's generated files: by its real path, and ignoring
+    /// letter case where the file system does.
+    fn in_generated(&self, id: &str) -> bool {
+        let dir = Path::new(&self.generated_dir);
+        let path = Path::new(id);
+        if path_is_under(path, dir, FOLD_PATH_CASE) {
+            return true;
+        }
+        path.is_absolute() && std::fs::canonicalize(path).is_ok_and(|real| path_is_under(&real, dir, FOLD_PATH_CASE))
     }
 }
 
@@ -446,13 +596,13 @@ impl Plugin for ForgePlugin {
         HookUsage::ResolveId | HookUsage::Load | HookUsage::Transform
     }
 
-    async fn resolve_id(&self, _ctx: &PluginContext, args: &HookResolveIdArgs<'_>) -> HookResolveIdReturn {
+    async fn resolve_id(&self, ctx: &PluginContext, args: &HookResolveIdArgs<'_>) -> HookResolveIdReturn {
         let spec = args.specifier;
         if let Some(path) = self.aliases.get(spec) {
             return Ok(Some(HookResolveIdOutput::from_id(path.as_str())));
         }
         // Forge's own entries and runtime may reach internals; nothing else may.
-        let Some(importer) = args.importer.filter(|i| !i.starts_with(&self.generated_dir)) else { return Ok(None) };
+        let Some(importer) = args.importer.filter(|i| !self.in_generated(i)) else { return Ok(None) };
         let from = relative(Path::new(&self.root), importer);
         if spec.starts_with("forge:") {
             let mut known: Vec<&str> = self.aliases.keys().map(String::as_str).collect();
@@ -470,6 +620,18 @@ impl Plugin for ForgePlugin {
         }
         if spec.starts_with("node:") && self.side == Side::Client {
             bail!("`{spec}` (in {from}) is a Node.js built-in and does not exist in the browser");
+        }
+        // The policy follows where an import resolves, not how it is spelled (`./`, `//`, links,
+        // aliases, tsconfig paths, another outDir). Rolldown then resolves it again as usual.
+        let options = PluginContextResolveOptions { import_kind: args.kind, ..Default::default() };
+        if let Ok(resolved) = ctx.resolve(spec, Some(importer), Some(options)).await?
+            && !resolved.external.is_external()
+            && self.in_generated(resolved.id.as_str())
+        {
+            bail!(
+                "`{spec}` (imported by {from}) is {}, one of Forge's generated files, which cannot be imported from app code; use the forge:* modules",
+                relative(Path::new(&self.root), resolved.id.as_str())
+            );
         }
         Ok(None)
     }
@@ -518,9 +680,9 @@ impl Plugin for ForgePlugin {
         if let Some(policy) = self.scan.filter(|_| self.is_app_module(args.id)) {
             let file = relative(Path::new(&self.root), args.id);
             let analysis = analyze(&file, args.code, policy)?;
-            if !analysis.violations.is_empty() {
-                self.state.lock().unwrap().violations.extend(analysis.violations);
-            }
+            let mut state = self.state.lock().unwrap();
+            state.dynamic_imports.extend(analysis.dynamic_imports.into_iter().map(|s| (args.id.to_string(), s)));
+            state.violations.extend(analysis.violations);
         }
         if !(args.code.contains("import.meta.url") && args.code.contains("URL")) {
             return Ok(None);
@@ -534,8 +696,8 @@ impl Plugin for ForgePlugin {
         let dir = Path::new(args.id).parent().unwrap_or(Path::new("/"));
         let mut inline_worker = false;
         for url in found.iter().rev() {
-            let replacement = self.url_expression(&dir.join(&url.specifier), args.id).await?;
-            inline_worker |= replacement.contains("__forgeWorkerUrl");
+            let replacement = self.url_expression(&dir.join(&url.specifier), args.id, url.module_worker).await?;
+            inline_worker |= replacement.starts_with("new URL(globalThis.__forgeWorkerUrl(");
             code.replace_range(url.start..url.end, &replacement);
         }
         if inline_worker {
@@ -557,4 +719,31 @@ const INLINE_WORKER_HELPER: &str = "(W) => { const urls = new Set(); if (W) glob
 fn safe_stem(path: &Path) -> String {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("asset");
     stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_errors_are_unwrapped() {
+        let raw = "Something went wrong inside rolldown, please report this problem at https://github.com/rolldown/rolldown/issues.\nplugin `forge` threw an error\n\nCaused by:\n    remote import `https://x` (in app/page.tsx) is denied\n\nStack backtrace:\n   0: foo";
+        assert_eq!(clean_diagnostic(raw), "remote import `https://x` (in app/page.tsx) is denied");
+        assert_eq!(clean_diagnostic("  [UNRESOLVED_IMPORT] x  "), "[UNRESOLVED_IMPORT] x");
+        assert!(node_hint("Could not resolve 'node:fs' in a.js").contains("Node.js built-in"));
+        assert!(node_hint("Could not resolve 'fs/promises' in a.js").contains("Node.js built-in"));
+        assert_eq!(node_hint("Could not resolve 'lodash' in a.js"), "");
+    }
+
+    #[tokio::test]
+    async fn a_bundler_panic_is_a_build_error() {
+        let err = catch_bundler_panic::<()>(async { panic!("the runtime host 7 changes the evaluation order") })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("generate stage"), "{err}");
+        assert!(err.contains("the runtime host 7 changes the evaluation order"), "{err}");
+        assert!(err.contains(r#""codeSplitting": false"#), "{err}");
+        assert_eq!(catch_bundler_panic(async { 42 }).await.unwrap(), 42);
+    }
 }

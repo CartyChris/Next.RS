@@ -63,11 +63,11 @@ impl Inputs {
     }
 
     pub(crate) fn update(&self, project: &Project) {
-        *self.outputs.lock().unwrap() = vec![project.out_dir(), project.dist_dir()];
+        *crate::runtime::lock(&self.outputs) = vec![project.out_dir(), project.dist_dir()];
     }
 
     pub(crate) fn relevant(&self, path: &Path) -> bool {
-        relevant(&self.root, path) && !self.outputs.lock().unwrap().iter().any(|output| path.starts_with(output))
+        relevant(&self.root, path) && !crate::runtime::lock(&self.outputs).iter().any(|output| path.starts_with(output))
     }
 }
 

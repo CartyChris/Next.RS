@@ -8,6 +8,8 @@
 forge build                        # SSR server: forge start
 forge build --target static        # prerendered site for any static host
 forge build --target single-html   # one self-contained index.html that works offline, even from file://
+forge build --target single-html --offline   # …and fail if its code references any network URL
+forge inspect dist/index.html      # sizes, inlined payloads, workers, runtime URLs, offline or not
 ```
 
 The `forge` binary (~25 MB) contains the bundler ([Rolldown](https://rolldown.rs) + [Oxc](https://oxc.rs), in-process), a JavaScript engine for server rendering ([QuickJS](https://github.com/quickjs-ng/quickjs)), and an HTTP server ([Axum](https://github.com/tokio-rs/axum)). npm is used only to install packages.
@@ -229,6 +231,8 @@ An agent should be able to build with a framework it has never seen. Next.RS car
 | [`pixel`](examples/pixel) | **Pixel Pad**: pixel-art editor in one 90 kB file that saves itself, imports dropped images, exports PNG |
 | [`ai`](examples/ai-chat) | streaming chat UI; proxies any OpenAI-compatible API (OpenAI, Ollama, LM Studio, vLLM, …) or echoes offline |
 | [`arena`](examples/arena) | **Forge Arena**: multiplayer socket rooms, neural bots trained in a worker, SSR lobby, 257 kB offline build |
+| [`course`](examples/course) | 3D course game: seeded levels, deterministic sim, save/resume, three.js WebGPU/WebGL2 or Canvas2D, single HTML |
+| [`ai-harness`](examples/ai-harness) | offline AI harness: ONNX document router in a worker, redaction, hosted-provider adapters, single HTML |
 
 [Relay](examples/ui-showcase) is the `forge:ui` showcase: a dashboard plus a gallery of every component with live theme controls.
 
@@ -255,9 +259,12 @@ QuickJS is an interpreter, so JS-heavy React SSR is several times slower than a 
 
 ## Documentation
 
+- [Quickstart](docs/QUICKSTART.md): copyable commands for apps, games, AI harnesses, Python in the page, native apps
+- [Release matrix](docs/RELEASE_MATRIX.md), [Mac checks](docs/MAC_CHECKS.md) and [third-party licenses](docs/LICENSES-THIRD-PARTY.md)
 - [Guide](docs/GUIDE.md): routing, pages, layouts, loaders, APIs, targets, modules, configuration, security, deployment
 - [Agent guide](docs/AGENT_GUIDE.md): the one-page version for coding agents; also `forge docs --read agents`
 - [Rust models and mobile 3D](docs/MODELS.md): Cargo/WASM integration, mesh ABI, renderer fallback, touch/gamepad controls and browser verification
+- [Games](docs/GAME.md): the Beacon Course template, an offline single-file 3D game with browser-free tests
 - [Forge UI](docs/FORGE_UI.md) and [design rules](docs/DESIGN.md): components, looks, tokens, and what good looks like
 - [Architecture](docs/ARCHITECTURE.md): how the build, runtime and server fit together, and why
 - [Status](docs/STATUS.md): what is implemented, mapped against the original milestone plan

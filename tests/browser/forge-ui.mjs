@@ -53,7 +53,7 @@ async function withForgeServer(check) {
   child.stderr.on("data", (chunk) => { output += chunk; });
   try {
     for (let attempt = 0; attempt < 100 && child.exitCode === null; attempt++) {
-      const ready = await fetch(`${base}/health/live`, { signal: AbortSignal.timeout(250) }).catch(() => null);
+      const ready = await fetch(`${base}/health/ready`, { signal: AbortSignal.timeout(250) }).catch(() => null);
       if (ready?.ok) {
         await ready.body?.cancel();
         await check(`${base}/`);
@@ -214,7 +214,7 @@ async function checkDialog(page, audit) {
   await dialog.waitFor({ state: "hidden" });
   await focusIs(trigger, "the New release trigger after scheduling");
   await page.getByRole("tabpanel", { name: "Releases" }).getByText("Browser smoke", { exact: true }).waitFor();
-  const notificationLog = page.getByRole("log", { name: "Notifications" });
+  const notificationLog = page.getByRole("log", { name: "Notifications", exact: true });
   assert.equal(await notificationLog.getAttribute("aria-live"), "polite");
   const notice = notificationLog.getByText("Release scheduled", { exact: true });
   await notice.waitFor();
@@ -455,6 +455,7 @@ async function checkGallery(page, target, audit) {
   assert.equal(await save.getAttribute("aria-busy"), null);
 
   await checkServiceSearch(page, audit);
+  await checkGlass(page, audit);
 
   // Table sorting (text, then numbers) and pagination.
   const table = page.getByRole("table", { name: "Services" });
@@ -512,31 +513,232 @@ async function checkGallery(page, target, audit) {
 
   if (audit) await assertAxe(page, "Component gallery");
 
+  await checkThemeActions(page, target, audit);
+
   // Command palette: hotkey, filter, Enter navigates through the router.
   await page.keyboard.press("Control+k");
   const search = page.getByRole("combobox", { name: "Command palette" });
   await search.waitFor();
   await focusIs(search, "the palette's search field");
   const options = page.getByRole("listbox", { name: "Command palette" }).getByRole("option");
-  assert.equal(await options.count(), 6);
+  assert.ok(await options.count() > 40, "pages, schemes, looks, sections and components");
   if (audit) {
     await waitForPanelAnimation(page.getByRole("dialog", { name: "Command palette" }));
     await assertAxe(page, "Command palette");
   }
   await page.keyboard.type("guide");
-  assert.equal(await options.count(), 1, "typing filters the commands");
+  assert.ok(await options.count() < 10, "typing filters the commands");
   assert.equal(await options.first().textContent(), "Component guide");
   assert.equal(await options.first().getAttribute("aria-selected"), "true");
+  // Arrows move the active option (and aria-activedescendant); Enter runs the active one.
   await page.keyboard.press("ArrowDown");
+  assert.equal(await options.nth(1).getAttribute("aria-selected"), "true", "ArrowDown selects the next option");
+  assert.equal(await search.getAttribute("aria-activedescendant"), await options.nth(1).getAttribute("id"));
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await options.first().getAttribute("aria-selected"), "true", "ArrowUp selects Component guide again");
   await page.keyboard.press("Enter");
   await page.getByRole("heading", { level: 1, name: "Component guide", exact: true }).waitFor();
   assert.ok(page.url().endsWith(target === "single-html" ? "#/guide" : "/guide"));
   await search.waitFor({ state: "hidden" });
   await page.keyboard.press("Control+k");
   await search.waitFor();
-  await page.keyboard.type("dark");
+  await page.keyboard.type("use dark");
   await page.keyboard.press("Enter");
   await page.locator('.relay[data-theme="dark"]').waitFor();
+
+  // Gallery search: a use-case keyword finds a component, Enter deep-links to its section.
+  const paletteOpener = page.getByRole("button", { name: "Search commands" });
+  await paletteOpener.click();
+  await search.waitFor();
+  await page.keyboard.type("zzqqxx");
+  await page.getByText("Nothing matches.", { exact: false }).waitFor();
+  await page.keyboard.press("Escape");
+  await search.waitFor({ state: "hidden" });
+  await focusIs(paletteOpener, "the palette's opener after Escape");
+  await paletteOpener.click();
+  await search.waitFor();
+  await focusIs(search, "the palette's search field after its button opens it");
+  await page.keyboard.type("data grid");
+  assert.equal(await options.first().textContent(), "TableStatus and data");
+  await page.keyboard.press("Enter");
+  await page.locator("#section-status:focus").waitFor();
+  assert.ok(page.url().includes("c=table"), page.url());
+  await page.keyboard.press("Control+k");
+  await search.waitFor();
+  await page.keyboard.type("rust glass");
+  await page.keyboard.press("Enter");
+  await page.locator('#playground[data-preset="rust-glass"][data-surface="glass"]').waitFor();
+}
+
+// Glass interactions: lens drag on Tabs and SegmentedControl (preview, Escape restores, release
+// commits once), the slider's exact bounds on 0.1 steps, MaterialPreview and the solid toggle,
+// and the HUD settings overlay that pauses the scene and blocks its input.
+async function checkGlass(page, audit) {
+  const section = page.locator("#section-glass");
+  await section.scrollIntoViewIfNeeded();
+  const tabs = section.getByRole("tablist", { name: "Glass tabs" });
+  const tab = (name) => tabs.getByRole("tab", { name, exact: true });
+  // Raw mouse input goes to viewport points, so each control must be on screen and on top there.
+  const center = async (locator) => {
+    const box = await locator.boundingBox();
+    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    const hit = await locator.evaluate((element, { x, y }) => element.contains(document.elementFromPoint(x, y)), point);
+    assert.ok(hit, `a press at ${point.x},${point.y} reaches ${locator}`);
+    return point;
+  };
+  // The section is taller than the 320px-wide viewport; scrolling it alone can leave the tabs off screen.
+  await tabs.scrollIntoViewIfNeeded();
+  assert.ok((await tab("Overview").boundingBox()).height >= 44, "tabs are 44px targets");
+  const from = await center(tab("Overview"));
+  const to = await center(tab("Logs"));
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 6 });
+  await section.locator('.forge-ui-tab-list[data-lens="lifted"]').waitFor();
+  assert.equal(await tab("Logs").getAttribute("data-preview"), "true", "the lens previews the nearest tab");
+  assert.equal(await tab("Overview").getAttribute("aria-selected"), "true", "a preview does not select");
+  await page.keyboard.press("Escape");
+  await section.locator(".forge-ui-tab-list:not([data-lens])").waitFor();
+  await page.mouse.up();
+  assert.equal(await tab("Overview").getAttribute("aria-selected"), "true", "Escape keeps the previous tab");
+  const archive = await center(tab("Archive"));
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(archive.x, archive.y, { steps: 4 });
+  assert.notEqual(await tab("Archive").getAttribute("data-preview"), "true", "disabled tabs are never previewed");
+  await page.mouse.move(to.x, to.y, { steps: 4 });
+  await page.mouse.up();
+  assert.equal(await tab("Logs").getAttribute("aria-selected"), "true", "release commits the previewed tab");
+  await focusIs(tab("Logs"), "the committed tab");
+  await page.keyboard.press("Home");
+  assert.equal(await tab("Overview").getAttribute("aria-selected"), "true");
+
+  const layout = section.getByRole("group", { name: "Layout" });
+  const option = (name) => layout.getByRole("radio", { name, exact: true });
+  await layout.scrollIntoViewIfNeeded();
+  assert.ok((await layout.locator(".forge-ui-segment span").first().boundingBox()).height >= 44, "segments are 44px targets");
+  const list = await center(layout.locator(".forge-ui-segment").first());
+  const map = await center(layout.locator(".forge-ui-segment").last());
+  await page.mouse.move(list.x, list.y);
+  await page.mouse.down();
+  await page.mouse.move(map.x, map.y, { steps: 6 });
+  await page.mouse.up();
+  assert.equal(await option("Map").isChecked(), true, "release checks the native radio");
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await option("Grid").isChecked(), true, "arrow keys skip the disabled option");
+
+  const tint = section.getByRole("slider", { name: "Backdrop tint" });
+  await tint.focus();
+  await page.keyboard.press("End");
+  assert.equal(await tint.inputValue(), "1");
+  await page.keyboard.press("Home");
+  assert.equal(await tint.inputValue(), "0");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await tint.inputValue(), "0.3", "fractional steps stay exact");
+
+  const frosted = section.getByRole("slider", { name: "Frosted glass sample position" });
+  await frosted.focus();
+  await page.keyboard.press("End");
+  assert.equal(await frosted.getAttribute("aria-valuenow"), "100");
+  const glassOf = (name) => section.getByRole("group", { name }).locator(".forge-ui-material-glass")
+    .evaluate((element) => getComputedStyle(element).backdropFilter || getComputedStyle(element).webkitBackdropFilter);
+  assert.match(await glassOf("Frosted glass"), /blur\(/, "frosted glass blurs the sample behind it");
+  assert.equal(await glassOf("Solid panel"), "none");
+  await section.getByRole("switch", { name: "Solid controls" }).check();
+  assert.equal(await glassOf("Frosted glass"), "none", "the solid toggle makes every panel opaque");
+  if (audit) await assertAxe(page, "Glass interactions");
+  await section.getByRole("switch", { name: "Solid controls" }).uncheck();
+
+  const opener = section.getByRole("button", { name: "Scene settings" });
+  const status = section.locator(".forge-ui-hud-slot[data-position='top-left']");
+  const canvas = section.getByRole("img", { name: /Orbiting embers/ });
+  const pulses = async () => Number((await status.textContent()).match(/(\d+) pulses/)[1]);
+  await canvas.click({ position: { x: 20, y: 120 } });
+  assert.equal(await pulses(), 1, "the scene takes clicks while running");
+  await opener.click();
+  assert.equal(await opener.getAttribute("aria-expanded"), "true");
+  await section.getByRole("group", { name: "Scene settings" }).waitFor();
+  await status.getByText("Paused").waitFor();
+  // A raw press off screen would hit nothing and pass vacuously, so put the scene in view first.
+  await canvas.scrollIntoViewIfNeeded();
+  const box = await canvas.boundingBox();
+  assert.ok(box.y + 120 >= 0 && box.y + 120 <= page.viewportSize().height, `the blocked press at y=${box.y + 120} is on screen`);
+  await page.mouse.click(box.x + 20, box.y + 120);
+  assert.equal(await pulses(), 1, "open settings block scene input");
+  await page.keyboard.press("Escape");
+  await focusIs(opener, "the settings button after Escape");
+  assert.equal(await opener.getAttribute("aria-expanded"), "false");
+}
+
+async function checkThemeActions(page, target, audit) {
+  const toasts = page.getByRole("log", { name: "Gallery notifications" });
+  const fan = page.getByRole("button", { name: "Theme actions", exact: true });
+  const group = page.getByRole("group", { name: "Theme actions", exact: true });
+  const action = (name) => group.getByRole("button", { name, exact: true });
+  // The fan animates between phases and ignores its button until a move settles, so wait for each phase.
+  const settled = (phase) => page.locator(`.forge-ui-fan[data-phase="${phase}"]`, { has: fan }).waitFor();
+  const openFan = async () => {
+    await settled("closed");
+    await fan.click();
+    assert.equal(await fan.getAttribute("aria-expanded"), "true");
+    await settled("open");
+    await waitForPanelAnimation(group);
+  };
+  assert.equal(await fan.getAttribute("aria-expanded"), "false");
+  // Closed actions are visibility:hidden, which role queries skip unless asked to include them.
+  const hiddenReset = page.getByRole("group", { name: "Theme actions", includeHidden: true }).getByRole("button", { name: "Reset", includeHidden: true });
+  assert.equal(await hiddenReset.evaluate((element) => element.closest("[inert]") !== null && getComputedStyle(element).visibility === "hidden"), true, "hidden actions are inert");
+  await openFan();
+  const controls = await fan.getAttribute("aria-controls");
+  assert.equal(await page.locator(`[id="${controls}"]`).getAttribute("role"), "group");
+  for (const name of ["Copy theme", "Compare", "Reset"]) {
+    const size = await action(name).boundingBox();
+    assert.ok(size.height >= 44, `${name} touch target ${size.height}px`);
+    assert.ok(size.x >= 0 && size.x + size.width <= 320, `${name} fits the 320px viewport: ${JSON.stringify(size)}`);
+  }
+  if (audit) await assertAxe(page, "Action fan open");
+  await page.keyboard.press("Escape");
+  assert.equal(await fan.getAttribute("aria-expanded"), "false");
+  await focusIs(fan, "the fan's button after Escape");
+  await openFan();
+  await page.getByRole("heading", { level: 1 }).click();
+  assert.equal(await fan.getAttribute("aria-expanded"), "false", "an outside click closes the fan");
+
+  // Rust glass, then Copy theme writes the exact JSX (to the clipboard, or into the fallback dialog).
+  await page.getByRole("combobox", { name: "Look" }).selectOption("rust-glass");
+  await page.locator('#playground[data-preset="rust-glass"][data-surface="glass"]').waitFor();
+  await openFan();
+  await action("Copy theme").dblclick();
+  const manual = page.getByRole("dialog", { name: "Copy it yourself" });
+  await Promise.race([toasts.getByText("Copied", { exact: true }).waitFor(), manual.waitFor()]);
+  if (await manual.isVisible()) {
+    assert.equal(await manual.getByRole("textbox").inputValue(), '<Theme preset="rust-glass">{children}</Theme>');
+    assert.equal(await manual.getByRole("textbox").getAttribute("readonly"), "");
+    await page.keyboard.press("Escape");
+    await manual.waitFor({ state: "hidden" });
+  } else {
+    assert.equal(await toasts.getByText("Copied", { exact: true }).count(), 1, "a double click copies once");
+  }
+  await openFan();
+  await action("Compare").click();
+  const compare = page.getByRole("dialog", { name: "Compare themes" });
+  await compare.waitFor();
+  assert.equal(await compare.locator(".relay-preview").count(), 2);
+  if (audit) await assertAxe(page, "Compare themes");
+  await page.keyboard.press("Escape");
+  await compare.waitFor({ state: "hidden" });
+
+  // Save writes this file with the theme embedded (single-html only).
+  if (target === "single-html") {
+    const [download] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("Control+s")]);
+    const html = await (await import("node:fs/promises")).readFile(await download.path(), "utf8");
+    assert.ok(html.includes('"$forge":"doc","v":1') && html.includes('"look":"rust-glass"'), "the saved file embeds the theme");
+  }
+  await openFan();
+  await action("Reset").click();
+  await page.locator('#playground[data-preset="forge"]:not([data-surface])').waitFor();
 }
 
 async function checkTarget(browser, target, url) {
@@ -550,9 +752,19 @@ async function checkTarget(browser, target, url) {
     const errors = [];
     const network = [];
     page.on("pageerror", (err) => errors.push(err.message));
+    // The showcase's /api/docs answers 503 when sync is not configured (as here): the page may log
+    // that for its first GET; any other 503, and any save after it, is an error.
+    const syncUnavailable = [];
+    const logged503 = [];
+    page.on("response", (response) => {
+      if (response.status() === 503 && new URL(response.url()).pathname.startsWith("/api/docs/")) {
+        syncUnavailable.push(`${response.request().method()} ${response.url()}`);
+      }
+    });
     page.on("console", (message) => {
-      if (message.text().startsWith("[forge] hydration") ||
-          (message.type() === "error" && !message.text().includes("404"))) errors.push(message.text());
+      const text = message.text();
+      if (message.type() === "error" && /status of 503\b/.test(text)) logged503.push(text);
+      else if (text.startsWith("[forge] hydration") || (message.type() === "error" && !text.includes("404"))) errors.push(text);
     });
     if (offline) {
       await page.route(/^https?:/i, (route) => route.abort());
@@ -591,6 +803,9 @@ async function checkTarget(browser, target, url) {
     await checkGallery(page, target, offline);
 
     assert.deepEqual(errors, [], `${target} emitted page or hydration errors`);
+    assert.ok(logged503.length <= syncUnavailable.length, `${target} logged 503s not from the sync API: ${logged503} / ${syncUnavailable}`);
+    assert.deepEqual(syncUnavailable.filter((r) => !r.startsWith("GET ")), [], `${target} kept saving after sync stopped`);
+    if (target !== "server") assert.deepEqual(syncUnavailable, [], `${target} called the server-only sync API`);
     assert.deepEqual(network, [], `${target} requested network assets`);
     console.log(`${engine} ${target}: pre-JavaScript content, theme, reflow, tabs, dialog, form, and navigation, and the component gallery passed${offline ? "; no network requests" : ""}.`);
   } finally {

@@ -37,7 +37,7 @@ my-app/
   dist/                static and single-html output (generated)
 ```
 
-Run `forge new my-app --template <starter|react|jsx|vanilla|three|models|pixel|ai|arena>` to start from a working example. `starter` is an application shell built on `forge:ui`; `models` is a Rust/WASM procedural model editor. Every new project also gets an `AGENTS.md` (the [agent guide](AGENT_GUIDE.md)) and a `.mcp.json` that registers `forge mcp`, so a coding agent that opens the project knows the framework.
+Run `forge new my-app --template <starter|react|jsx|vanilla|three|models|pixel|ai|arena|course|ai-harness>` to start from a working example. `starter` is an application shell built on `forge:ui`; `models` is a Rust/WASM procedural model editor. Every new project also gets an `AGENTS.md` (the [agent guide](AGENT_GUIDE.md)) and a `.mcp.json` that registers `forge mcp`, so a coding agent that opens the project knows the framework.
 
 ## Routing
 
@@ -154,7 +154,21 @@ export async function POST(request: Request) {
 
 Unlisted methods answer `405` with an `Allow` header. `HEAD` falls back to `GET`. Request bodies are capped by `server.maxBodyBytes`.
 
+`request.remoteAddress` (API and socket routes, read-only) is the IP of the TCP peer, or `null` when there is none (in-process tests). Forge never reads it from `x-forwarded-for`: behind a proxy it is the proxy's address, so trust a forwarded header only behind a proxy you run, and only its last hop.
+
 Returning `new Response(upstream.body)` where `upstream` came from `fetch()` streams the upstream bytes to the client **in Rust** without passing them through JavaScript: the fast path for LLM and media proxies.
+
+### Example: a synced document API with an offline queue
+
+`examples/ui-showcase` (Relay) syncs its saved document through `app/api/docs`, in the server build only:
+
+- `POST /api/docs/session` with `{"passcode": "..."}` sets a 30-minute session cookie (`HttpOnly; SameSite=Strict; Path=/api/docs`, plus `Secure` over https) when the passcode matches the server's `DOC_PASSCODE`. Wrong passcodes answer `401`. After 20 wrong passcodes or `DOC_API_TOKEN` bearer tokens from one client in a minute, that client gets `429` (others can still sign in). The client is `request.remoteAddress`; `x-forwarded-for` is ignored unless `DOC_TRUST_PROXY=1` says a proxy you run sits in front, and then its last hop counts. This is demo auth: put real sign-in in front of anything that matters.
+- `GET /api/docs/:id` answers `{ v, data, etag }`. A document stored at an older version is upgraded on every read by `migrateState` from `forge:file`.
+- `PUT /api/docs/:id` takes the envelope `encodeState()` writes, with `If-Match: <etag>`. It answers `200` with the new etag, or `412` with the server's copy when the etag is stale or missing. A document the server doesn't hold is created. Bodies over 256 KB get `413`, envelopes newer than the server's version `422`, and anything other than `application/json` `415`. A cross-site page can't send JSON without a CORS preflight, so this check also stops cross-site writes.
+- Without a session the API answers `401`. Scripts can send `Authorization: Bearer $DOC_API_TOKEN`, which never leaves the server. With either variable unset, the API answers `503`. Both are listed in the example's `server.env` (with `DOC_TRUST_PROXY`). Make each at least 32 random bytes, for example `openssl rand -hex 32`: the brake slows one client, not a guesser with many addresses, so the secrets' length is what protects them. If a stored document cannot be upgraded, the API answers a generic `500` and the detail goes to the server log.
+- Storage is `forge:cache`, because route handlers have no file system. Documents are shared by all workers but kept in memory, so they don't survive a restart, and the store holds at most 10,000 keys. The route exports `socket` only so that every request for one document runs on one worker, which keeps the If-Match check and the write together.
+
+On the client, `app/_lib/doc-sync.ts` sends each change when it can. Offline (`navigator.onLine` false or a failed fetch), it keeps the latest state in `localStorage` and sends it with `If-Match` on the `online` event or the next change. On a `412` it keeps both copies, and Relay's banner offers **Keep mine** (overwrite the server copy) or **Use server**. It only ever uses the cookie. The page loads it through `import.meta.env.TARGET === "server" ? () => import("./doc-sync") : null`, so the single-html and static builds contain none of it.
 
 ## Cancellation
 
@@ -200,7 +214,7 @@ export const socket: ForgeSocketHandlers<{ room: string }> = {
 export const GET = (_req: Request, { params }: ForgeContext<{ room: string }>) => rooms.get(params.room) ?? { members: 0 };
 ```
 
-**Rooms:** every socket for one URL path, and every HTTP request to it, runs on the same JS worker. So module-level state (like `rooms` above) is one consistent room. Different paths spread across workers. If that worker is replaced (crash or limit), its sockets close with code 1012 and clients reconnect.
+**Rooms:** every socket for one URL path, and every HTTP request to it, runs on the same JS worker. The path is taken as routing sees it (decoded segments, so `/api/room/%72ed`, `//api/room/red` and `/api/room/red/` are the room `/api/room/red`). So module-level state (like `rooms` above) is one consistent room. Different paths spread across workers. If that worker is replaced (crash or limit), its sockets close with code 1012 and clients reconnect.
 
 **Pub/sub:** `ws.subscribe(topic)`, `ws.publish(topic, msg)` (all subscribers except this socket), and `publish(topic, msg)` / `subscribers(topic)` from `forge:realtime` in *any* server code. Fan-out happens in Rust across all workers, so a room can broadcast 20 snapshots a second without JS cost per recipient.
 
@@ -226,7 +240,8 @@ const model = await fetch(new URL("./models/net.onnx", import.meta.url));
 
 - Script targets (`.js .ts .jsx .tsx .mjs .mts`) become self-contained worker bundles (`/_forge/static/workers/<name>.<hash>.js`), scanned like app code. Workers may start workers.
 - Anything else becomes a hashed asset (models, `.wasm`, data files).
-- In single-html builds workers are inlined as Blob URLs and assets as data URLs. Module workers cannot start from Blob URLs on `file://`, so Forge bundles inline workers as classic scripts and adapts `{ type: "module" }` for you. The Arena example trains neural networks this way, offline.
+- In single-html builds workers are inlined as Blob URLs and assets as data URLs. By default Forge bundles an inline worker as one classic script and adapts `{ type: "module" }` for you (classic Blob workers start on `file://` in every engine). The Arena example trains neural networks this way, offline.
+- Module workers in single-html: a worker started with `new Worker(new URL("./w.js", import.meta.url), { type: "module" })` whose code needs a module, meaning top-level `await`, is bundled as one ES module (its `import()`s inlined; Rolldown keeps them lazy, so an imported module runs only when its `import()` does) and runs as a classic `blob:` worker, because Chromium and WebKit refuse module workers from `blob:` URLs on `file://` pages (WebKit: "Cannot load blob:null/… due to access control checks" for the worker's imports). The module body runs inside an async function: top-level `await` keeps its meaning, messages are not held back for the top-level `await` (they reach the listeners set by then), `importScripts` throws as in a module worker, and a rejected top-level `await` is reported as the worker's error. Code a classic script cannot hold (`import.meta`, an `import` left in the bundle) is a build error. A worker whose only module feature is an `import()` stays classic as before. The worker's code travels inside the page chunk that starts it, so that chunk's SHA-256 (or the CSP hash of a one-script page) covers it; the worker makes no blob URLs. It inherits the page's CSP (a `blob:` worker's policy container is cloned from the document that made the blob), so `worker-src blob:` and `script-src … 'wasm-unsafe-eval'` cover it and its WebAssembly. Other workers stay classic, byte for byte. A worker with top-level `await` started without `{ type: "module" }` is a build error.
 
 For Rust source, declare `build.wasm` entries such as
 `{ "name": "mesh", "manifestPath": "rust/mesh/Cargo.toml" }`. Forge compiles the
@@ -275,6 +290,41 @@ for await (const ev of runAgent({
 | `mock` | | offline: echoes, and calls a tool when the message names it |
 
 Events are normalized: tool-call arguments arrive fully assembled (streamed partial JSON is joined for you), `usage` reports input/output tokens, `done` reports why the model stopped. Pass `signal: ctx.signal` in server routes so a closed tab cancels generation. Server-side keys come from `ctx.env` (listed in `server.env`), and the provider's host must be in `server.allowFetch`.
+
+### remainingBudget
+
+`remainingBudget(capacity, usage, reserve)` returns the tokens left in a context window: `max(0, capacity - usage - reserve)` over unsigned 32-bit integers, computed as two saturating subtractions (never a sum of inputs). Any argument that is not an integer in [0, 2^32-1] throws a `RangeError` naming it. Rust has the same rule as `nextrs::budget::remaining_budget`; both are checked against the shared vectors in `tests/fixtures/budget-vectors.json` (regenerate with `cargo test --lib budget::tests::generate_fixture -- --ignored`). The Rattle proof (when run) covers the Rattle source only; these parity tests do not transfer the theorem to Rust/TS.
+
+### Offline model in a worker: the document router example
+
+[examples/ai-harness](../examples/ai-harness) is the fully offline counterpart to `forge:ai`: a small ONNX text classifier routes each paragraph of a local `.txt`/`.md` file to `search`, `summarize`, `calculate`, `schedule` or `code`, inside one HTML file with no network access.
+
+- **Model**: `tools/train.py` trains a bag-of-words logistic regression on original data (`tools/data.jsonl`, MIT) with numpy and exports an opset-17 ONNX graph (`MatMul → Add → Softmax`) plus `vocab.json`, `labels.json`, `preprocess.json`, parity vectors and a sha256 manifest into `model/`.
+- **Runtime**: `onnxruntime-web/wasm` in a worker (`new Worker(new URL("./router.worker.ts", import.meta.url), { type: "module" })`), CPU wasm, `numThreads = 1`, `proxy = false`. The wasm binary and model come from `new URL("../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm", import.meta.url)` and `new URL("../model/model.onnx", import.meta.url)`, which single-html builds inline as data URLs, and are passed as `env.wasm.wasmBinary` and session bytes, so ORT never fetches anything.
+- **Parity**: `npm test` runs the same ORT bundle and files in Node against Python `onnxruntime` (within 1e-5), and, after `npm run build`, runs the worker extracted from `dist/index.html`.
+- **Connected mode** (hosted chat through `forge:ai`) is behind a switch that is off by default and is only bundled when `import.meta.env.TARGET !== "single-html"`, so the offline file contains no provider code.
+
+```bash
+cd examples/ai-harness && npm install
+python3 -m venv ~/venvs/ai && ~/venvs/ai/bin/pip install numpy==2.5.5 onnx==1.24.0 onnxruntime==1.32.0
+~/venvs/ai/bin/python tools/train.py      # optional: model/ is committed
+npm test && npm run typecheck && npm run build   # dist/index.html, ~6.7 MB (wasm is 14.8 MB of it, uncompressed)
+```
+
+### Effect workflows and LiveKit voice: the AI studio example
+
+[examples/ai-studio](../examples/ai-studio) pairs an opt-in [Effect](https://effect.website) 4 workflow with an explicitly connected LiveKit voice page.
+
+- **Workflow** (`app/_flow/workflow.ts`, pure Effect, no DOM or `forge:*` imports): summarises N documents with `Effect.forEach(…, { concurrency: 2 })`, a per-item `Effect.timeoutOrElse` that fails with a tagged `TimeoutError`, and `ProviderError` / `ValidationError` as `Data.TaggedError`s. Each provider stream is an `acquireUseRelease` resource, so interrupting the parent (`Effect.runPromiseExit(job, { signal })`) aborts in-flight streams and waits for them to close. After each item a versioned JSON checkpoint (`{ version: 1, done: { id: summary } }`) is written; passing it back skips completed items. Provider calls are never retried; only the pure validation step is (`Effect.retry({ times: 2 })`). The page streams through `chat({ provider: "mock" })`.
+- **Voice** (`app/voice/page.tsx`): `import("livekit-client")` runs inside an effect behind `import.meta.env.SSR || import.meta.env.TARGET === "single-html" ? null : …`, so neither the server bundle nor the offline file contains it (the example's tests grep both). The microphone, Connect, Interrupt (mutes agent playback and publishes a `lk.agent.interrupt` data message) and Disconnect are explicit buttons, and unmount disconnects and stops local tracks. Camera, screen share and speech models stay off; the token only grants publishing from the microphone.
+- **Token route** (`app/api/livekit/token/route.ts`): a 10-minute HS256 room token from `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` (listed in `server.env`), only for a request that carries `STUDIO_SESSION_TOKEN` as a Bearer header or `studio_session` cookie, and 401 otherwise. Every granted room is prefixed `studio-` (asking for `foo` grants `studio-foo`, after the name is validated), so a token never reaches rooms outside the app. After 20 wrong session tokens from one client in a minute it answers 429 (per `request.remoteAddress`; `x-forwarded-for` only with `STUDIO_TRUST_PROXY=1`). Make `STUDIO_SESSION_TOKEN` at least 32 random bytes (`openssl rand -hex 32`). Forge's server runtime has `crypto.getRandomValues` but no `crypto.subtle`, so HMAC-SHA256 is pure JS, tested against RFC 4231 and `node:crypto`.
+- **Offline**: `npm run build` produces the workflow page alone, `self-contained-offline`. The voice route shows a "needs a server" notice. `build.offlineAllow` lists `forge:ai`'s default provider URLs, which the mock provider never fetches and the offline CSP blocks anyway.
+
+```bash
+cd examples/ai-studio && npm install
+npm run build && npm test && npm run typecheck   # tests also run `forge build` (server) and grep its bundle
+LIVEKIT_API_KEY=… LIVEKIT_API_SECRET=… LIVEKIT_URL=wss://… STUDIO_SESSION_TOKEN=… forge dev
+```
 
 ## Automation: n8n and webhooks
 
@@ -417,7 +467,7 @@ forge build --target single-html   # dist/index.html: one self-contained file
 | Client navigation | history | history | hash (`#/about`) |
 | Page cache / `forge:cache` server side | ✓ | | |
 | Works from `file://`, offline | | | ✓ |
-| Code splitting | per route | per route | one script |
+| Code splitting | per route | per route | one script, or lazy chunks inside the file |
 | Assets | hashed files | hashed files | data URLs |
 
 Single-html details:
@@ -426,8 +476,88 @@ Single-html details:
 - The script is compressed automatically once it is over 16 kB (`"build": { "compress": "auto" }`, the default; `true` / `false` force it). It is deflated and stored as base-122 text (7 bits per byte, against base64's 6), then inflated with `DecompressionStream` and imported as the same ES module. The examples' files come out 64–71% smaller: React 235 → 85 kB, three.js game 504 → 145 kB, Forge Arena 802 → 257 kB.
 - Compression requires the browser's Compression Streams API; Safari added it in 16.4. Use `build.compress: false` when targeting a browser without that API. Graphics, WASM and other application APIs still need their own compatibility checks; see [the browser guidance](MODELS.md#ios-and-verification-limits).
 - `public/` is not included; import assets from code so they are inlined.
-- Dynamic `import()` of app code is not allowed (everything is one script).
+- Dynamic `import()` of app code becomes a lazy chunk inside the same file (see [Lazy chunks in single HTML](#lazy-chunks-in-single-html)); without one, everything is one script, as before.
 - `import.meta.env.TARGET` is `"single-html"` (or `"server"` / `"static"`), a build-time constant.
+- Every single-html build writes `.forge/build-report.json`: total and gzip size, sections (CSS, boot data, script, unpacked JS), inlined `data:` payloads per MIME type and duplicates, workers, WASM, runtime URLs with context, the largest modules and their npm packages (version, license), and the budget result. `forge build` prints `Report: .forge/build-report.json · <classification> · N runtime URLs`.
+
+### Strict offline single-HTML
+
+```bash
+forge build --target single-html --offline   # or "build": { "offline": true }
+forge inspect dist/index.html                # the same analysis for any file; --json for machines
+forge inspect page.html --allow https://api.example.com/   # extra allowed prefixes (repeatable)
+```
+
+- `forge inspect` unpacks a compressed script, then lists every `http(s)://` and `ws(s)://` URL in the code, styles and markup (XML namespaces on `www.w3.org` excepted, `data:` payloads skipped), each with a `class`:
+  - `reference`: inert text, never fetched. URLs inside JavaScript/CSS comments (`//`, `/* */`) and HTML comments, inside comments of code held in a template literal (a shader's `// https://…` line; `'…'` and `"…"` strings don't count), and the built-in error-message prefixes `https://react.dev/errors/`, `https://reactjs.org/docs/error-decoder.html`, `https://web.dev/cross-origin-isolation-guide/` and `https://emscripten.org/docs/getting_started/FAQ.html` (React, onnxruntime-web and Emscripten loaders only paste these into error and warning text).
+  - `allowed`: starts with a prefix in `build.offlineAllow` (e.g. `["https://api.example.com/"]`) or an `--allow` prefix. When the file is `<project>/dist/index.html` and `<project>/forge.config.json` exists, `forge inspect` applies its `build.offlineAllow` and prints which config it used (on stderr, so `--json` stays parseable), so it classifies the file as the build did.
+  - `runtime`: everything else.
+  No `runtime` URLs: `self-contained-offline`; otherwise `connected-client`. The table shows runtime URLs with the code around them and counts the others; `--json` keeps every URL with its class. React, three.js and onnxruntime-web apps need no `offlineAllow` entries.
+- An offline build fails when any URL is `runtime`. The error lists each URL with the code around it; `dist/index.html` is removed so no half-valid file is left. Bundle the resource locally, remove it, or allow it.
+- The classes are a static check. In the browser the offline CSP below enforces the rule regardless: `connect-src data: blob:` blocks any fetch, XHR or socket to a URL the inspector took for a reference, and `offlineAllow` does not loosen the CSP.
+- Offline files carry a Content-Security-Policy `<meta>` right after `<meta charset>`: `default-src 'none'`, the app script pinned by its `sha256` hash, `blob:` for the unpacked module and workers, `'wasm-unsafe-eval'`, inline styles, and `data:`/`blob:` for images, media, fonts and `connect-src`. `security.allowEval` adds `'unsafe-eval'`. Without `offline` the output is unchanged.
+- What the offline CSP does not cover: scripts the app itself creates from `blob:` URLs (the app's own code may build and run them, as the unpacked module does), and navigation. `default-src 'none'` stops fetches, sockets, frames and form posts, but a link, `location.href = …` or `window.open` can still leave the page and carry data in the URL; the inspector reports such URLs, the CSP does not block them.
+- Inline script text is normalised before it is hashed: CR LF and lone CR become LF (as the HTML parser would do anyway), so the `sha256` in the CSP matches the bytes in the file. A NUL byte in the app script fails the offline build with its offset.
+- `--offline` and `build.offline` need `--target single-html`.
+- `"build": { "budget": { "maxBytes": 500000, "maxGzipBytes": 200000, "maxEntryBytes": 150000 } }` fails a single-html build that grows past a limit, naming the actual size and the three largest modules. `maxEntryBytes` limits the JavaScript decoded before the app starts: the module script plus the entry chunk and the chunks it statically imports (lazy chunks do not count).
+
+### Lazy chunks in single HTML
+
+```js
+// app/page.js
+export function mount(el) {
+  el.querySelector("button").onclick = async () => (await import("./heavy.js")).run();
+}
+```
+
+`forge build --target single-html` (with or without `--offline`) still writes one `dist/index.html`, but `heavy.js` and everything only it uses become a lazy chunk inside it, decoded the first time the `import()` runs:
+
+- Each chunk sits once in the `<head>` as an inert `<script type="application/x-forge-chunk" data-name="chunks/heavy.<hash>.js" data-kind="lazy" data-deflated="…">`. Lazy chunks are packed (deflate-raw + base-122, as the compressed app script) unless `build.compress` is `false`; the entry chunk follows `build.compress` like a one-script build.
+- The only executable script is a small loader (`id="__forge_app"`). `__forgeImport("chunks/x.js")` replaces each `import("./chunks/x.js")`; on its first call it decodes the chunk, first gives every chunk it statically imports a `blob:` URL (in dependency order, substituting the exact `"forge-chunk:<file>"` specifier Rolldown's import was rewritten to), then imports the chunk's own `blob:` URL. Results are cached, so a module shared by two lazy chunks is embedded, decoded and evaluated once.
+- Integrity: the loader carries each chunk's SHA-256 (of the bytes it decodes: the inflated code, or the element's text), and is itself pinned by the offline CSP hash. A chunk whose bytes do not match is never imported (`forge: chunk … failed its integrity check`). It reads chunk elements only from the direct children of `<head>`, so markup in the prerendered body cannot add or replace a chunk, and a name that appears twice there stops the app with an error. The digest is `crypto.subtle` where the page has it (secure contexts, which include `file://` in current browsers), otherwise a small SHA-256 built into the loader (a page served over plain `http`). The checks add about 1.9 KB to the loader plus about 70 bytes per chunk.
+- A chunk element anywhere in the file whose `data-name` repeats (for example one a page renders as raw HTML) fails `forge inspect` and the build; `inspect` matches the `type` in any letter case, as the browser does. A NUL byte in a chunk stored as plain text (`build.compress: false`, or a small entry chunk) fails the build with the chunk's name and offset, in every mode.
+- Chunks that import each other statically in a cycle cannot all get a `blob:` URL first; the build fails and names the chunks (Rolldown normally avoids such cycles itself).
+- Workers inside a lazy chunk are still bundled into it (`__forgeWorkerUrl`), and `new URL("./asset", import.meta.url)` stays a `data:` URL.
+- The offline CSP is unchanged: the loader is hashed after every rewrite, chunk elements are not executable so they need no hash, and the decoded chunks run from `blob:`, which `script-src` already allows.
+- `forge inspect` lists the chunks (`entry`, `initial` = statically imported by the entry, `lazy`) with packed and decoded bytes, and decodes every chunk before scanning for payloads and URLs, so a runtime URL inside a lazy chunk still fails `--offline`. `.forge/build-report.json` has `chunks` and `entryBytes`.
+- When it splits: `build.codeSplitting` unset splits only when app code `import()`s a module that gets a chunk of its own (Forge's route modules then become chunks too); otherwise the output is byte-for-byte the one-script file. `"codeSplitting": true` always splits, `false` never does (dynamic imports are inlined).
+- `forge:file`'s `saveSelf` copies the head, so a saved copy keeps its chunks.
+- `forge pack` uses the same chunks and loader for a page's dynamic imports (see below).
+
+### Rolldown options
+
+Forge bundles with Rolldown 1.6.0 in-process. These `build` keys pass through to it; unset keeps Forge's defaults, and every key is validated (unknown keys and wrong values fail the build with the field named).
+
+```json
+{
+  "build": {
+    "minify": { "compress": true, "mangle": false, "keepNames": true, "removeWhitespace": true },
+    "sourcemap": "inline",
+    "legalComments": "none",
+    "banner": "/*! my-app 1.0 | MIT */",
+    "footer": "/* built with Next.RS */",
+    "resolve": { "conditions": ["custom"], "mainFields": ["module", "main"], "alias": { "@lib": "./src/lib" } },
+    "chunks": [{ "name": "vendor", "test": "[\\/]node_modules[\\/]", "priority": 10 }],
+    "treeshake": { "moduleSideEffects": false },
+    "codeSplitting": true,
+    "external": ["host-module"]
+  }
+}
+```
+
+| Key | Values | Notes |
+|---|---|---|
+| `minify` | `true`, `false`, `{ compress, mangle, keepNames, removeWhitespace }` | Default: on in production. The object maps to Rolldown's minify options (omitted fields default to `true`, `keepNames` to `false`); `keepNames` keeps function and class names through mangling. |
+| `sourcemap` | `true`, `false`, `"inline"`, `"hidden"` | `true`: `.map` files plus `sourceMappingURL`; `"hidden"`: `.map` files only; `"inline"`: a `data:` map in each chunk. Default: map files in dev builds of the server target. single-html accepts only `"inline"` and `false` (map files would be lost). |
+| `legalComments` | `"none"`, `"inline"` | Rolldown's default keeps `/*! … */` and `@license` comments inline. Rolldown 1.6.0 has no `"eof"`; it is rejected. |
+| `banner`, `footer` | strings | Placed verbatim before / after each client chunk after minification (Rolldown's `postBanner` / `postFooter`, so a minifier never strips them); not added to nested worker bundles. single-html rejects text containing `</script`. |
+| `external` | `["specifier", …]` | Server target only, for the server bundle: exact specifiers left as imports for the runtime. Any other target fails, since a browser cannot load bare imports. |
+| `resolve.conditions` | strings | Extra package `exports` conditions, added to `default`, `import`/`require` and `browser`. |
+| `resolve.mainFields` | strings | package.json fields tried in order; replaces the default `browser`, `module`, `main`. |
+| `resolve.alias` | `{ "from": "to" }` | `to` is a package specifier, or a project-relative path starting `./` / `../`. Merged with Forge's own `forge:*` modules, which cannot be aliased. |
+| `chunks` | `[{ name, test, priority? }]` | Rolldown advanced chunking groups: modules whose absolute id matches the `test` regex go to `chunks/<name>.<hash>.js`. Static and server builds, and single-html builds that split. `name` must match `[A-Za-z0-9_-]+`. |
+| `treeshake` | `true`, `false`, `{ moduleSideEffects }` | `false` keeps unused code; `moduleSideEffects: false` also drops modules imported only for their side effects (use with care: a CSS import is kept, other side-effect imports are not). |
+| `codeSplitting` | `true`, `false` | `false` turns off chunks for every target (dynamic imports are inlined). single-html: see above. |
 
 ### Self-saving single files
 
@@ -453,6 +583,17 @@ export default function Notes() {
 - `saveSelf(state)` writes `<the original file> + <script id="__FORGE_STATE__">` and downloads it under the current file name; saving an unchanged copy again is byte-identical. `{ picker: true }` uses the File System Access API where available: pick the same file once to save in place, and later saves write there directly.
 - The copy client-renders on open (the markup prerendered at build time no longer matches the saved state), so there is no hydration mismatch.
 - `embeddedState()` reads the saved state outside React; `selfHtml(state)` returns the document without saving it.
+- Versioned documents: `useDocument` embeds `{"$forge":"doc","v":<version>,"data":…}`. Pass `{ version: 2, migrate: (data, from) => upgraded }` when the shape changes; a file saved at an older version goes through `migrate`, which must return the new data. A file from a newer app, or one that can't be upgraded, starts from `initial` and the reason is in `error` (show it). State saved before versioning (or by `saveSelf` directly) counts as version 0 and loads as is when there is no `migrate`. `encodeState`, `decodeState` and `migrateState` are the same steps as pure functions.
+- Drafts: `{ name: "notes", draft: true }` keeps unsaved state in localStorage under `forge:draft:notes`. If the tab closes before a save, the next load returns it as `draft`; call `restoreDraft()` or `discardDraft()`. A successful save clears it. `name` is also the saved file's name (`.html` is added when it has no extension).
+
+```tsx
+const [doc, setDoc, { save, error, draft, restoreDraft, discardDraft }] =
+  useDocument({ notes: [] as string[], tags: [] as string[] }, {
+    name: "notes", version: 2, draft: true,
+    // Version 1 files had no tags.
+    migrate: (data) => ({ ...(data as { notes: string[] }), tags: [] }),
+  });
+```
 - `openFile` / `openFiles` (no `<input>` plumbing, `[]`/`null` on cancel), `saveFile(blob | string | bytes | json, name)`, `onDrop` / `useDrop` for drag-and-drop anywhere or on one element.
 - See `examples/pixel` (`forge new my-art --template pixel`): a pixel-art editor in one 90 kB file with image import by drop, PNG/JSON export and save-self.
 
@@ -469,6 +610,7 @@ forge pack demo.html --watch         # repack on save, serve it at :3000 with li
 
 - **CDN URLs become npm packages.** unpkg, jsDelivr, esm.sh, Skypack, jspm and esm.run URLs are fetched from the npm registry (`FORGE_NPM_REGISTRY` or `--registry` to change it), verified against the registry's sha512 integrity, and cached in `~/.cache/forge` (`FORGE_CACHE_DIR`). A pinned file is that file; a package URL resolves like an import. Anything else is downloaded over HTTP.
 - **Module scripts and the import map** are bundled into one module (Rolldown, minified, tree-shaken, one copy of each package), compressed like single-html builds. Addons that import `"three"` get the same `three` as the page.
+- **Dynamic imports stay lazy.** An `import("./heavy.js")` that Rolldown gives a chunk of its own becomes an inert, packed chunk in the `<head>`, decoded and run only when the import does, with the single-html lazy-chunk loader (SHA-256 per chunk, shared modules once; see *Lazy chunks in single HTML*). Without such an import the output is unchanged. `--compress off` keeps dynamic imports inlined in the one module script (Rolldown still runs the imported module only when `import()` is called, but it is parsed at load): use it where `blob:` module URLs are unavailable, for example under a hosting CSP without `blob:` in `script-src`. Stylesheets that lazy modules import are applied at load, as before. The packed file has no CSP of its own (the page's is removed); the loader is its one new executable script.
 - **Classic scripts and stylesheets** are inlined in place, and large ones are compressed and inflated synchronously where they stood, so script order and render-blocking CSS behave as before. `defer`/`async` scripts move to the end of `<body>`.
 - **`<script type="text/babel">`** is compiled ahead of time (JSX, optional TypeScript via `data-presets`), and the ~3 MB Babel runtime is dropped. Top-level declarations stay global, as with Babel.
 - **Assets**: images (`src`, `srcset`, posters), icons, `url()` in CSS and style attributes, `@import`ed sheets, web fonts (Google Fonts included), and string literals in page code that name a file next to the page or an absolute asset URL (`"textures/crate.png"`, `"https://…/model.glb"`, `new URL("./x.png", import.meta.url)`) become data URLs.
@@ -501,7 +643,7 @@ Not handled yet: workers created from separate files, `text/babel` with `data-ty
 | `forge:data` | `useData`, `getData`, `preloadData` |
 | `forge:cache` | `cache(key, fn, { ttl, tags })` memoize; `get(key)`, `set(key, value, { ttl, tags })`, `keys(prefix)` key-value store; `invalidate(keyOrTag)`. Server: shared by all workers; `invalidate("/path")`, `"/path/*"` or `"*"` also evicts cached pages |
 | `forge:store` | `store.get/set/remove`, `usePersistentState(key, initial)`: localStorage-backed, survives reloads, syncs tabs |
-| `forge:ai` | `chat()`, `runAgent()` ([above](#ai-chat-tools-and-agents)); `streamText(url, init)`, `sse(response)`, `sseResponse(asyncIterable)`, `useStream()` |
+| `forge:ai` | `chat()`, `runAgent()` ([above](#ai-chat-tools-and-agents)); `streamText(url, init)`, `sse(response)`, `sseResponse(asyncIterable)`, `useStream()`, `remainingBudget(capacity, usage, reserve)` |
 | `forge:realtime` | browser: `connect(path, handlers)`, `useSocket(path, onMessage)`; server: `publish(topic, msg)`, `subscribers(topic)` |
 | `forge:file` | `openFile`, `openFiles`, `saveFile`, `onDrop`, `useDrop`; self-saving single files: `useDocument`, `saveSelf`, `embeddedState`, `selfHtml`, `fileName` ([above](#self-saving-single-files)) |
 | `forge:game` | Fixed-step `loop`, multipointer `input`, DPR-aware `fit`, `joystick`, `actionButton`, `gamepad`, `adaptiveQuality`, async `createRenderer` fallback ([models guide](MODELS.md)) |
@@ -520,6 +662,7 @@ Types are written to `.forge/types/` (`forge.d.ts`, `forge-ui.d.ts` and configur
 - `import src from "./shader.frag"`: `.glsl .vert .frag .wgsl .txt .md .csv .prompt` become strings.
 - `.json` imports are parsed objects.
 - Files in `public/` are served at the site root (`public/robots.txt` → `/robots.txt`).
+- Range requests: static files (`public/` and `/_forge/static/`) answer a single `Range: bytes=a-b`, `a-` or `-n` with `206` and `Content-Range` (always the identity bytes, never a compressed variant), unsatisfiable ranges with `416`, and multi-range or malformed headers with the full `200`. `If-Range` (strong ETag or exact `Last-Modified`) is honoured, and `If-None-Match` / `If-Modified-Since` → `304` takes precedence over `Range`. Large files are seeked, not read whole, so `<video>`/`<audio>` seeking works.
 
 ## Configuration
 
@@ -544,7 +687,9 @@ Types are written to `.forge/types/` (`forge.d.ts`, `forge-ui.d.ts` and configur
     "cpuMs": 2000,
     "maxBodyBytes": 1048576,
     "pageCacheEntries": 1024,
-    "accessLog": false
+    "accessLog": false,
+    "requestScope": true,
+    "stackLimitKb": 8192
   },
   "security": {
     "allowEval": false,
@@ -556,7 +701,10 @@ Types are written to `.forge/types/` (`forge.d.ts`, `forge-ui.d.ts` and configur
     "sourcemap": false,
     "compress": "auto",
     "define": { "__VERSION__": "\"1.0.0\"" },
-    "wasm": []
+    "wasm": [],
+    "offline": false,
+    "offlineAllow": [],
+    "budget": { "maxBytes": 500000, "maxGzipBytes": 200000, "maxEntryBytes": 150000 }
   }
 }
 ```
@@ -565,6 +713,7 @@ Types are written to `.forge/types/` (`forge.d.ts`, `forge-ui.d.ts` and configur
 - `server.accessLog: true` prints one line per request in production (`forge dev` always does). Every response carries a `Server-Timing` header, so devtools show server time.
 - `security.csp`: `true` (default policy), `false` (no header), or a string (your policy; `{nonce}` is replaced per response).
 - Compile-time constants: `process.env.NODE_ENV`, `import.meta.env.MODE/DEV/PROD/SSR`, plus `build.define`.
+- Rolldown options (`minify` objects, `sourcemap` modes, `legalComments`, `banner`/`footer`, `external`, `resolve`, `chunks`, `treeshake`, `codeSplitting`): see [Rolldown options](#rolldown-options).
 - `build.wasm` is opt-in; each entry requires a unique lowercase `name` and a project-relative `manifestPath`. Optional `features: []` and `defaultFeatures: true` are passed to Cargo. Install Rust and the `wasm32-unknown-unknown` target, and commit the crate's `Cargo.lock`. Full configuration and ABI details are in [MODELS.md](MODELS.md).
 
 ## Security model
@@ -578,7 +727,9 @@ Build time (every app module, with positions):
 Runtime:
 - Server code sees only the env variables listed in `server.env`.
 - `fetch()` reaches only hosts in `server.allowFetch`; redirects are re-checked; only `http(s)`.
-- Every JS worker has a heap cap, a CPU budget per uninterrupted run, and a wall-clock timeout per request. A worker that exceeds a hard limit is replaced; other workers keep serving.
+- Every JS worker has a heap cap, a stack cap, a CPU budget per uninterrupted run, and a wall-clock timeout per request. A worker that exceeds a hard limit is replaced; other workers keep serving.
+- `eval` and the Function constructors (including `async`/generator ones and `(function(){}).constructor`) do not exist in the server engine unless `security.allowEval`: the engine is built without QuickJS's eval intrinsic.
+- `server.capabilities`, when set, limits the host ops server code can call; each op checks it itself (see [Runtime policy and limits](#runtime-policy-and-limits)).
 - HTML responses carry a strict CSP with a fresh nonce per response, `nosniff` and a referrer policy. Production errors never reach the client; development errors show details.
 - `forge start` refuses a build whose files no longer match `capsule.json` (blake3 hashes).
 - Static file serving cannot escape its directory and never serves dotfiles.
@@ -591,7 +742,57 @@ Server code runs in QuickJS (ES2023, modules, async). Available globals: `fetch`
 
 `Intl` is provided for `en-US`: `NumberFormat` (decimal, percent, currency, unit, compact), `DateTimeFormat` (in UTC), `PluralRules`, `RelativeTimeFormat`, `ListFormat`, and the `toLocaleString` family. Output matches browsers, so formatted numbers and dates hydrate without mismatches. Format dates with `timeZone: "UTC"`, because the server has no local time zone.
 
-Not available: Node.js built-ins (`fs`, `net`, ...), `Intl` locales other than `en-US`, `process`, `Buffer`. Packages that need Node fail at build time with a clear error.
+Not available: Node.js built-ins (`fs`, `net`, ...), `Intl` locales other than `en-US`, `process`, `Buffer`. Packages that need Node fail at build time with a clear error. `eval` and `new Function` throw `TypeError: eval is not supported` unless `security.allowEval` is on.
+
+### Runtime policy and limits
+
+**Request scope.** Timers, zero-delay tasks and fetches started while a request is handled belong to that request. When its response ends (finished, failed, client gone, or 504), the work it still owns stops: timers never fire, in-flight fetches reject with an `AbortError`, and unread response bodies are dropped (reading one later throws). Work started at module top level or by socket handlers keeps running as before. A promise shared between requests continues under the request that settled it, so while other requests are running on the same worker an ended request's work is only marked, and it is cancelled once that worker has no request in flight, or at the latest `timeoutMs` after it was marked (or as soon as more than 4096 such ops and bodies pile up), so steady traffic cannot keep leaked intervals alive. A request can clear its own timers and module-level ones, but not another request's (timer ids are sequential, so they can be guessed): `clearTimeout` on another request's id does nothing. A fetched response body belongs to the request that fetched it: another request cannot read, stream or drop it (module-level bodies are shared; a body left by an ended request is only reachable by ended requests' code until it is cancelled). `forge dev` prints one line per request that ended with work left: `forge: request /path ended with N timers, M fetch bodies still pending (cancelled)`. Set `"server": { "requestScope": false }` to keep the old lifetime.
+
+**Capabilities.** List the host op families server code may use, and every other family throws `CapabilityError: <family> is not declared in server.capabilities`:
+
+```json
+{ "server": { "capabilities": ["fetch", "cache", "timers"] } }
+```
+
+| Family | Covers |
+| --- | --- |
+| `fetch` | `fetch()` |
+| `cache` | `forge:cache` (including its wait for another worker's lease) |
+| `realtime` | `forge:realtime` and socket `send`/`subscribe`/`publish` |
+| `env` | `ctx.env` |
+| `random` | `crypto.getRandomValues`, `crypto.randomUUID`, `Math.random` |
+| `timers` | `setTimeout`/`setInterval` with a delay |
+
+Some scheduling is always allowed, even when `timers` is not declared, because React's server renderer and `forge:cache` need it: zero-delay `setTimeout(fn, 0)`, `queueMicrotask`, `MessageChannel` (all run as soon as the current work is done, never later), and `forge:cache`'s short back-off while another worker computes a key, which comes with `cache`. So leaving out `timers` stops code from waiting, not from yielding.
+
+Without `server.capabilities` everything is allowed. The ops refuse on their own, so code that reaches them some other way gets the same error. `forge check` prints what the app's source appears to use next to what it declares (a note) and warns about each undeclared family (a best-effort scan of `app/`; npm packages are not scanned).
+
+**Deterministic runs.** `FORGE_SEED=<u64>` seeds `Math.random`, `crypto.getRandomValues` and `crypto.randomUUID`, and starts `Date.now()`, `new Date()` and `performance.timeOrigin` at 2025-01-01T00:00:00Z, advancing in real time. Two runs with the same seed and worker produce the same values. It applies to `forge dev`, `forge test`, `forge run` and `forge build --dev`; production builds (their prerendered pages and loader data) and `forge start` ignore it unless `FORGE_DETERMINISTIC=1` is also set, so prerendered `randomUUID()` values are never predictable by accident.
+
+**Fake services.** `server.provide.fetch` maps URL prefixes to fixture files (relative to the project) or faults, for `forge dev` and `forge test`:
+
+```json
+{
+  "server": {
+    "allowFetch": ["api.example.com"],
+    "provide": {
+      "fetch": {
+        "https://api.example.com/users": "fixtures/users.json",
+        "https://api.example.com/flaky": { "status": 503 },
+        "https://api.example.com/down": { "error": "reset" }
+      }
+    }
+  }
+}
+```
+
+The longest matching prefix wins. A fixture answers 200 with a `content-type` from its extension; `{ "status": n }` answers with that status and an empty body; `{ "error": "reset" }` makes `fetch()` reject. `server.allowFetch` still applies. Production builds and `forge start` refuse a config with `server.provide`.
+
+**Limits.** `memoryLimitMb` caps each worker's heap: a request that runs out answers 500 and the worker is rebuilt. `stackLimitKb` (default 8192, 64 to 65536) caps the JS stack: deeper recursion throws a `RangeError` (a 500 unless caught) and the worker keeps its state. `cpuMs` stops a synchronous run that takes too long and rebuilds the worker. `timeoutMs` bounds the wait for a response head (504).
+
+Body handles and op ids are checked by the host: a handle is a slot and a generation, so a dropped or made-up handle never reaches another response's body, and handles are not exposed to app code at all. A cache TTL is clamped to 0 (NaN, negative) through 100 years (`Infinity` and larger), and a host op that fails in Rust rebuilds its worker instead of leaving it dead. `crypto.getRandomValues` fills at most 65536 bytes per call and throws `QuotaExceededError` above that, as in browsers. The runtime's own plumbing uses copies of `JSON`, `Map`, `Array`, `String`, `Promise` and typed-array methods taken before app code runs, and reaches request and response `Headers`, `URL`, `URLSearchParams`, bodies and streams through private helpers, never through their (patchable) public methods, iterators or `instanceof`, so app code that patches those built-ins does not see other requests' data. `Promise.prototype.then`, `Promise.prototype.constructor` and `Promise[Symbol.species]` are locked (non-writable, non-configurable), because every `await` consults them: code that assigns them throws, while subclassing `Promise` still works. The entry points the host calls for each request, abort and socket event are registered once by the runtime and kept in Rust: they are not globals, so app code cannot read, wrap or replace them. Generic lookups that every engine makes on plain objects (a `then` getter on `Object.prototype` when a promise settles, `toJSON` during `JSON.stringify`) are not covered.
+
+**Panics.** A Rust panic while the server handles one request (before its response starts) answers that request with a 500 and keeps the connection, the server and later requests working: the server's shared locks tolerate a panic while held (the page cache is emptied rather than trusted), and a page's `revalidate` is clamped to 100 years like cache TTLs.
 
 ## Deploying
 

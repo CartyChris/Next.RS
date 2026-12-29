@@ -114,12 +114,14 @@ declare module "forge:ui/primitives" {
     export type Radius = "none" | "sm" | "md" | "lg" | "full";
     export type Density = "compact" | "comfortable" | "spacious";
     /** Design tokens that can be overridden per `Theme` (each maps to `--forge-ui-<name>`). */
-    export type ThemeToken = "font" | "font-mono" | "font-display" | "bg" | "surface" | "surface-raised" | "subtle" | "edge" | "control-edge" | "text" | "muted" | "focus" | "accent" | "accent-hover" | "on-accent" | "accent-soft" | "accent-text" | "radius" | "radius-panel" | "shadow" | "shadow-raised" | "control-size";
+    export type ThemeToken = "font" | "font-mono" | "font-display" | "bg" | "surface" | "surface-raised" | "subtle" | "edge" | "control-edge" | "text" | "muted" | "focus" | "accent" | "accent-hover" | "on-accent" | "accent-soft" | "accent-text" | "radius" | "radius-panel" | "shadow" | "shadow-raised" | "control-size"
+    /** With `surface="glass"`: the inset shadow that lights each pane's edge, and how strongly the backdrop is tinted (1 = default). */
+     | "glass-rim" | "glass-tint";
     export type ThemeTokens = Partial<Record<ThemeToken, string>>;
     export interface ThemeProps extends ComponentPropsWithRef<"div"> {
         /**
          * A named look from the catalog (`themes`): `"forge"`, `"liquid-glass"`, `"graphite"`,
-         * `"paper"`, `"clinic"`, `"midnight"`, `"terminal"`, `"arcade"`. Other props override it.
+         * `"paper"`, `"clinic"`, `"midnight"`, `"terminal"`, `"arcade"`, `"rust-glass"`. Other props override it.
          */
         preset?: string;
         /** `glass` draws panels translucent, blurring what is behind them. */
@@ -382,6 +384,93 @@ declare module "forge:ui/hooks" {
      */
     export function useThemeMode(initial?: ThemeMode, storageKey?: string): readonly [ThemeMode, (next: ThemeMode) => void];
 }
+declare module "forge:ui/lens-state" {
+    /** A physical box, as from `getBoundingClientRect()`. */
+    export interface Box {
+        left: number;
+        width: number;
+        top?: number;
+        height?: number;
+    }
+    /** A box along the inline axis, measured from the track's start edge; `top` and `height` place
+     * it in its row when the track wraps. */
+    export interface Span {
+        start: number;
+        size: number;
+        top?: number;
+        height?: number;
+    }
+    export function toInline(box: Box, track: Box, rtl: boolean): Span;
+    export function pointerInline(x: number, track: Box, rtl: boolean): number;
+    /** The enabled option closest to the pointer: in the nearest row (a wrapped track), then by
+     * center along the inline axis; -1 when every option is disabled. */
+    export function nearestEnabled(spans: readonly Span[], disabled: readonly boolean[], at: number, block?: number): number;
+    /** Where a lens of `size` centered on `at` starts, kept inside the track. */
+    export function lensOffset(at: number, size: number, trackSize: number): number;
+    export type LensState = {
+        phase: "idle";
+    } | {
+        phase: "dragging";
+        origin: number;
+        preview: number;
+    };
+    export type LensEvent = {
+        type: "down";
+        origin: number;
+        preview: number;
+    } | {
+        type: "move";
+        preview: number;
+    } | {
+        type: "up";
+    } | {
+        type: "cancel";
+    };
+    /** A press lifts the lens, moves preview, release commits once if the choice changed, cancel restores. */
+    export function lensReducer(state: LensState, event: LensEvent): {
+        state: LensState;
+        commit?: number;
+    };
+    /** A range value as the native `<input type=range>` keeps it: clamped and on a step from `min`. */
+    export function snapToStep(value: number, min: number, max: number, step: number | "any"): number;
+    /** Where `value` sits in `min…max`, from 0 to 1. */
+    export function valueRatio(value: number, min: number, max: number): number;
+    /** The lens's scale along the track for a drag velocity in px/ms: 1 at rest. */
+    export function lensStretch(velocity: number): number;
+    /** Velocity after `dt` ms without new movement; exactly 0 once it is too small to see. */
+    export function decayVelocity(velocity: number, dt: number): number;
+}
+declare module "forge:ui/lens" {
+    import type { MouseEvent, PointerEvent } from "react";
+    interface LensOptions {
+        /** Selects the options inside the track, in order. */
+        selector: string;
+        disabled: readonly boolean[];
+        /** The committed option's index when a drag starts, -1 for none. */
+        selected: () => number;
+        onCommit: (index: number) => void;
+    }
+    /**
+     * The glass lens shared by Tabs and SegmentedControl: a press lifts the selection indicator,
+     * dragging previews the nearest enabled option, release commits it once, and pointercancel,
+     * lost capture, Escape or a resize put it back. Layout is read once per press; moves only
+     * write a transform, batched to one animation frame.
+     */
+    export function useLens<T extends HTMLElement>({ selector, disabled, selected, onCommit }: LensOptions): {
+        track: import("react").RefObject<T | null>;
+        lens: import("react").RefObject<HTMLSpanElement | null>;
+        trackProps: {
+            onPointerDown(event: PointerEvent<T>): void;
+            onPointerMove(event: PointerEvent<T>): void;
+            onPointerUp(event: PointerEvent<T>): void;
+            onPointerCancel: () => void;
+            onLostPointerCapture: () => void;
+            onClickCapture(event: MouseEvent<T>): void;
+        };
+        dragging: boolean;
+        preview: number;
+    };
+}
 declare module "forge:ui/fields" {
     import type { ComponentPropsWithRef, ReactNode } from "react";
     export interface FieldContent {
@@ -440,15 +529,27 @@ declare module "forge:ui/fields" {
         size?: "sm" | "md";
         /** Hide the visible label (it still names the group for assistive technology). */
         hideLabel?: boolean;
+        /** Draw the track and its lens opaque, even under `surface="glass"`. */
+        solid?: boolean;
     }
-    /** Two to five mutually exclusive views or modes, shown as one joined control. */
+    /**
+     * Two to five mutually exclusive views or modes, shown as one joined control. Native radios,
+     * so forms and arrow keys work as usual; press and drag to slide a glass lens across the
+     * options, release to pick one, Escape to keep the current one.
+     */
     export function SegmentedControl(props: SegmentedControlProps): import("react").JSX.Element;
     export interface SliderProps extends FieldContent, Omit<ComponentPropsWithRef<"input">, "type" | "children"> {
         /** Show the current value beside the label. A function formats it. */
         showValue?: boolean | ((value: number) => ReactNode);
+        /** Draw the glass lens opaque, even under `surface="glass"`. */
+        solid?: boolean;
     }
-    /** A number picked from a range. */
-    export function Slider({ id, label, description, error, showValue, className, onChange, ...props }: SliderProps): import("react").JSX.Element;
+    /**
+     * A number picked from a range: a native `<input type=range>`, so forms, keys and assistive
+     * technology work as usual. A decorative glass lens over the thumb stretches with drag speed and
+     * settles when the drag stops; it animates only while dragging or settling.
+     */
+    export function Slider({ id, label, description, error, showValue, solid, className, onChange, ...props }: SliderProps): import("react").JSX.Element;
 }
 declare module "forge:ui/dialog" {
     import type { ReactNode } from "react";
@@ -486,9 +587,15 @@ declare module "forge:ui/tabs" {
         defaultValue?: string;
         value?: string;
         onValueChange?: (value: string) => void;
+        /** Draw the tab list and its lens opaque, even under `surface="glass"`. */
+        solid?: boolean;
         className?: string;
     }
-    export function Tabs({ items, label, defaultValue, value, onValueChange, className }: TabsProps): import("react").JSX.Element | null;
+    /**
+     * Tabs with a glass lens: press and drag across the list to preview a tab, release to pick it,
+     * Escape or a cancelled pointer to keep the current one. Arrow keys, Home and End as usual.
+     */
+    export function Tabs({ items, label, defaultValue, value, onValueChange, solid, className }: TabsProps): import("react").JSX.Element | null;
     export interface AccordionItem {
         /** Unique across this accordion. */
         value: string;
@@ -667,6 +774,57 @@ declare module "forge:ui/command" {
      */
     export function CommandPalette({ open, onOpenChange, commands, label, placeholder, empty, className, }: CommandPaletteProps): import("react").JSX.Element;
 }
+declare module "forge:ui/fan-state" {
+    export type FanPhase = "closed" | "opening" | "open" | "closing";
+    export interface FanState {
+        phase: FanPhase;
+    }
+    export type FanEvent = {
+        type: "toggle";
+    } | {
+        type: "close";
+    } | {
+        type: "settled";
+    } | {
+        type: "activate";
+        id: string;
+    };
+    export function fanReducer(state: FanState, event: FanEvent, { reducedMotion }?: {
+        reducedMotion?: boolean | undefined;
+    }): {
+        state: FanState;
+        fire?: string;
+    };
+    /** The trigger's `aria-expanded`; also whether the actions can be focused and activated. */
+    export function fanExpanded(phase: FanPhase): boolean;
+}
+declare module "forge:ui/fan" {
+    import type { ReactNode } from "react";
+    export interface FanAction {
+        /** Unique within the fan. */
+        id: string;
+        /** Shown on the action itself, so every action is labeled. */
+        label: string;
+        icon?: ReactNode;
+        onSelect: () => void;
+    }
+    export interface ActionFanProps {
+        actions: readonly FanAction[];
+        /** The "+" button's accessible name; also names the group of actions. */
+        label?: string;
+        /** Where the actions fan out to. */
+        direction?: "up" | "down";
+        /** Which edge of the button the actions line up with. */
+        align?: "start" | "end";
+        className?: string;
+    }
+    /**
+     * An expanding action button: a "+" that separates into labeled actions and fuses back
+     * when closed. Escape and a click outside close it, focus returns to the button, hidden
+     * actions are inert, and one opening runs at most one action.
+     */
+    export function ActionFan({ actions, label, direction, align, className }: ActionFanProps): import("react").JSX.Element;
+}
 declare module "forge:ui/layout" {
     import type { ReactNode } from "react";
     export interface AppShellProps {
@@ -688,6 +846,28 @@ declare module "forge:ui/layout" {
      * the sidebar becomes a drawer behind a menu button, and it closes when the route changes.
      */
     export function AppShell({ brand, nav, header, sidebarFooter, children, menuLabel, className, }: AppShellProps): import("react").JSX.Element;
+}
+declare module "forge:ui/material" {
+    import type { ComponentPropsWithRef, ReactNode } from "react";
+    export type Material = "clear" | "frosted" | "tinted" | "solid";
+    export interface MaterialPreviewProps extends Omit<ComponentPropsWithRef<"div">, "children" | "defaultValue"> {
+        /** Names the preview; the draggable sample is called "<label> sample position". */
+        label: string;
+        /** How the glass panel treats what is behind it. */
+        material?: Material;
+        /** Where the striped sample starts, 0–100. */
+        defaultPosition?: number;
+        /** Draw the panel opaque whatever `material` says. */
+        solid?: boolean;
+        /** Shown on the glass (decorative; `label` names the preview). It stays sharp: only what is behind the panel blurs. */
+        children?: ReactNode;
+    }
+    /**
+     * A striped sample behind a pane of glass, to show what a material blurs and tints. Drag the
+     * sample, or focus it and use the arrow keys. Blur comes from CSS `backdrop-filter`; the
+     * refraction at the edges is simulated with highlights, not computed. Nothing animates at rest.
+     */
+    export function MaterialPreview({ label, material, defaultPosition, solid, children, className, style, ...props }: MaterialPreviewProps): import("react").JSX.Element;
 }
 declare module "forge:ui/game" {
     import type { ComponentPropsWithRef, ReactNode } from "react";
@@ -745,8 +925,12 @@ declare module "forge:ui" {
     export type { TableProps, Column, TableSort } from "forge:ui/data";
     export { CommandPalette } from "forge:ui/command";
     export type { CommandPaletteProps, Command } from "forge:ui/command";
+    export { ActionFan } from "forge:ui/fan";
+    export type { ActionFanProps, FanAction } from "forge:ui/fan";
     export { AppShell } from "forge:ui/layout";
     export type { AppShellProps } from "forge:ui/layout";
+    export { MaterialPreview } from "forge:ui/material";
+    export type { MaterialPreviewProps, Material } from "forge:ui/material";
     export { Hud, HudSlot, Bar } from "forge:ui/game";
     export type { HudProps, HudSlotProps, HudPosition, BarProps } from "forge:ui/game";
 }

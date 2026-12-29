@@ -6,7 +6,10 @@ use std::{
     borrow::Cow,
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -33,6 +36,8 @@ use url::Url;
 
 use super::{Packer, cdn};
 use crate::build::bundle::{ASSET_EXTS, TEXT_EXTS};
+use crate::build::chunks::{self, LinkedChunk};
+use crate::config::Compress;
 
 // ---- Import maps ----
 
@@ -97,10 +102,10 @@ impl ImportMap {
     pub fn resolve(&self, spec: &str, importer: &Url) -> Option<String> {
         let normalized = if url_like(spec) { absolute(spec, importer)? } else { spec.to_string() };
         for (scope, map) in &self.scopes {
-            if importer.as_str().starts_with(scope.as_str()) {
-                if let Some(v) = Self::lookup(map, &normalized) {
-                    return Some(v);
-                }
+            if importer.as_str().starts_with(scope.as_str())
+                && let Some(v) = Self::lookup(map, &normalized)
+            {
+                return Some(v);
             }
         }
         Self::lookup(&self.imports, &normalized)
@@ -175,17 +180,16 @@ impl<'a> Visit<'a> for Literals {
         }
     }
     fn visit_template_literal(&mut self, it: &TemplateLiteral<'a>) {
-        if it.expressions.is_empty() {
-            if let Some(cooked) = it.quasis.first().and_then(|q| q.value.cooked).and_then(|c| c.as_str()) {
-                if asset_like(cooked) {
-                    self.0.push(Literal {
-                        start: it.span.start as usize,
-                        end: it.span.end as usize,
-                        value: cooked.to_string(),
-                        module_relative: false,
-                    });
-                }
-            }
+        if it.expressions.is_empty()
+            && let Some(cooked) = it.quasis.first().and_then(|q| q.value.cooked).and_then(|c| c.as_str())
+            && asset_like(cooked)
+        {
+            self.0.push(Literal {
+                start: it.span.start as usize,
+                end: it.span.end as usize,
+                value: cooked.to_string(),
+                module_relative: false,
+            });
         }
         walk::walk_template_literal(self, it);
     }
@@ -196,16 +200,15 @@ impl<'a> Visit<'a> for Literals {
         });
         if let (true, true, Some(Expression::StringLiteral(s))) =
             (is_url, meta, it.arguments.first().and_then(|a| a.as_expression()))
+            && let Some(v) = s.value.as_str().filter(|v| asset_like(v))
         {
-            if let Some(v) = s.value.as_str().filter(|v| asset_like(v)) {
-                self.0.push(Literal {
-                    start: it.span.start as usize,
-                    end: it.span.end as usize,
-                    value: v.to_string(),
-                    module_relative: true,
-                });
-                return;
-            }
+            self.0.push(Literal {
+                start: it.span.start as usize,
+                end: it.span.end as usize,
+                value: v.to_string(),
+                module_relative: true,
+            });
+            return;
         }
         walk::walk_new_expression(self, it);
     }
@@ -216,7 +219,7 @@ impl<'a> Visit<'a> for Literals {
     fn visit_export_from_declaration(&mut self, _: &ExportFromDeclaration<'a>) {}
     fn visit_import_expression(&mut self, _: &ImportExpression<'a>) {}
     fn visit_property_key(&mut self, it: &PropertyKey<'a>) {
-        if let PropertyKey::StringLiteral(_) = it {
+        if matches!(it, PropertyKey::StaticStringLiteral(_) | PropertyKey::StringLiteral(_)) {
             return;
         }
         walk::walk_property_key(self, it);
@@ -318,6 +321,9 @@ pub enum ModuleInput {
 pub struct Bundled {
     pub js: String,
     pub css: String,
+    /// `import()` targets as lazy chunks (entry first), for the single-html chunk loader.
+    /// Empty: `js` is the whole bundle.
+    pub chunks: Vec<LinkedChunk>,
 }
 
 const VIRTUAL: &str = "__forge_pack_";
@@ -328,6 +334,14 @@ struct PackPlugin {
     map: Option<ImportMap>,
     base: Url,
     css: Arc<Mutex<HashMap<String, (String, Url)>>>,
+    /// Some module's code may hold an `import()`.
+    dynamic: Arc<AtomicBool>,
+}
+
+/// `import(` (any whitespace before the parenthesis) anywhere in `code`; a false positive only
+/// costs a second, split bundle that comes out as one chunk.
+fn may_import_dynamically(code: &str) -> bool {
+    code.match_indices("import").any(|(i, _)| code[i + 6..].trim_start().starts_with('('))
 }
 
 fn package_name(spec: &str) -> &str {
@@ -477,10 +491,10 @@ impl Plugin for PackPlugin {
                 return Ok(None);
             }
             // The page's own node_modules first (component projects), then the workspace.
-            if let Some(importer) = args.importer.filter(|_| local) {
-                if let Ok(Ok(r)) = ctx.resolve(spec, Some(importer), None).await {
-                    return Ok(Some(HookResolveIdOutput::from_resolved_id(r)));
-                }
+            if let Some(importer) = args.importer.filter(|_| local)
+                && let Ok(Ok(r)) = ctx.resolve(spec, Some(importer), None).await
+            {
+                return Ok(Some(HookResolveIdOutput::from_resolved_id(r)));
             }
             let name = package_name(spec);
             let placed = self.p.npm.root(name, &self.p.range_for(name)).await?;
@@ -546,6 +560,9 @@ impl Plugin for PackPlugin {
     }
 
     async fn transform(&self, _ctx: SharedTransformPluginContext, args: &HookTransformArgs<'_>) -> HookTransformReturn {
+        if may_import_dynamically(args.code) {
+            self.dynamic.store(true, Ordering::Relaxed);
+        }
         if !self.is_page_code(args.id) {
             return Ok(None);
         }
@@ -589,7 +606,9 @@ impl Packer {
         self.bundle(virtuals, &entry_id, map, base).await
     }
 
-    /// Bundle from `entry` (an id in `virtuals` or a real file).
+    /// Bundle from `entry` (an id in `virtuals` or a real file). `import()` targets become lazy
+    /// chunks when Rolldown gives them chunks of their own, unless compression is off (the chunk
+    /// loader needs `blob:` module URLs): then, as without dynamic imports, one module.
     pub async fn bundle(
         self: &Arc<Self>,
         virtuals: HashMap<String, String>,
@@ -597,8 +616,42 @@ impl Packer {
         map: Option<ImportMap>,
         base: &Url,
     ) -> Result<Bundled> {
+        let (one, dynamic) = self.rolldown(virtuals.clone(), entry, map.clone(), base, false).await?;
+        if dynamic && self.options.compress != Compress::Off {
+            // The second run repeats the first one's notes.
+            let notes = self.notes.lock().unwrap().len();
+            let split = self.rolldown(virtuals, entry, map, base, true).await;
+            self.notes.lock().unwrap().truncate(notes);
+            let (split, _) = split?;
+            if split.bundle.chunks.len() > 1 {
+                match chunks::link(&split.bundle, "page") {
+                    Ok(linked) => return self.finish(split, linked).await,
+                    Err(e) => self.warn(format!("kept import() targets in the page's module script: {e:#}")),
+                }
+            }
+        }
+        self.finish(one, Vec::new()).await
+    }
+
+    /// One Rolldown run, and whether any module may use `import()`.
+    async fn rolldown(
+        self: &Arc<Self>,
+        virtuals: HashMap<String, String>,
+        entry: &str,
+        map: Option<ImportMap>,
+        base: &Url,
+        split: bool,
+    ) -> Result<(Run, bool)> {
         let css_state: Arc<Mutex<HashMap<String, (String, Url)>>> = Default::default();
-        let plugin = PackPlugin { p: self.clone(), virtuals, map, base: base.clone(), css: css_state.clone() };
+        let dynamic: Arc<AtomicBool> = Default::default();
+        let plugin = PackPlugin {
+            p: self.clone(),
+            virtuals,
+            map,
+            base: base.clone(),
+            css: css_state.clone(),
+            dynamic: dynamic.clone(),
+        };
         let options = BundlerOptions {
             input: Some(vec![InputItem { name: Some("page".into()), import: entry.to_string() }]),
             cwd: Some(self.dir.clone()),
@@ -613,7 +666,13 @@ impl Packer {
                 .into_iter()
                 .collect(),
             ),
-            code_splitting: Some(rolldown::CodeSplittingMode::Bool(false)),
+            code_splitting: Some(rolldown::CodeSplittingMode::Bool(split)),
+            chunk_filenames: split.then(|| "chunks/[name].[hash].js".to_string().into()),
+            // As for split single-html builds (src/build/bundle.rs): Rolldown can otherwise
+            // run shared runtime helpers out of source order.
+            strict_execution_order: split.then_some(true),
+            experimental: split
+                .then(|| rolldown_common::ExperimentalOptions { on_demand_wrapping: Some(true), ..Default::default() }),
             transform: self.jsx_import_source.lock().unwrap().clone().map(|source| {
                 rolldown_common::BundlerTransformOptions {
                     jsx: Some(rolldown_common::Either::Right(rolldown_common::JsxOptions {
@@ -637,30 +696,62 @@ impl Packer {
         if !unresolved.is_empty() {
             bail!("unresolved imports:\n  {}", unresolved.join("\n  "));
         }
-        let mut js = String::new();
+        let mut bundle = crate::build::bundle::Bundle::default();
         let mut order: Vec<String> = Vec::new();
         for item in output.assets {
             if let Output::Chunk(c) = item {
-                if !js.is_empty() {
-                    bail!("module scripts split into several chunks");
+                let modules: Vec<String> = c.modules.keys.iter().map(|k| k.to_string()).collect();
+                let code = if self.options.minify { c.code.clone() } else { self.module_comments(&c.code, &modules) };
+                // The entry's stylesheets first, then the lazy chunks' (all applied at load).
+                if c.is_entry {
+                    order.splice(0..0, modules.iter().cloned());
+                } else {
+                    order.extend(modules.iter().cloned());
                 }
-                js = c.code.clone();
-                order = c.modules.keys.iter().map(|k| k.to_string()).collect();
+                bundle.chunks.push(crate::build::bundle::Chunk {
+                    name: c.name.to_string(),
+                    file: c.filename.to_string(),
+                    code,
+                    map: None,
+                    is_entry: c.is_entry,
+                    facade: c.facade_module_id.as_ref().map(|m| m.to_string()),
+                    imports: c.imports.iter().map(|s| s.to_string()).collect(),
+                    dynamic_imports: c.dynamic_imports.iter().map(|s| s.to_string()).collect(),
+                    modules: Vec::new(),
+                });
             }
         }
-        if !self.options.minify {
-            js = self.module_comments(&js, &order);
+        if !split && bundle.chunks.len() > 1 {
+            bail!("module scripts split into several chunks");
         }
-        let collected = std::mem::take(&mut *css_state.lock().unwrap());
+        let css = std::mem::take(&mut *css_state.lock().unwrap());
+        Ok((Run { bundle, order, css }, dynamic.load(Ordering::Relaxed)))
+    }
+
+    /// The bundle's stylesheets in module order, and its code.
+    async fn finish(&self, run: Run, chunks: Vec<LinkedChunk>) -> Result<Bundled> {
         let mut css = String::new();
-        for id in order {
-            if let Some((text, url)) = collected.get(&id) {
+        for id in &run.order {
+            if let Some((text, url)) = run.css.get(id) {
                 css.push_str(&self.inline_css(text, url, 0).await?);
                 css.push('\n');
             }
         }
-        Ok(Bundled { js, css })
+        let js = if chunks.is_empty() {
+            run.bundle.chunks.into_iter().next().map(|c| c.code).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        Ok(Bundled { js, css, chunks })
     }
+}
+
+/// One Rolldown run's chunks, every chunk's modules in order (the entry's first), and the CSS
+/// its stylesheet imports collected.
+struct Run {
+    bundle: crate::build::bundle::Bundle,
+    order: Vec<String>,
+    css: HashMap<String, (String, Url)>,
 }
 
 impl Packer {

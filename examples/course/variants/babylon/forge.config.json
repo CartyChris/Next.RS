@@ -1,0 +1,13 @@
+{
+  "title": "Beacon Course (Babylon.js)",
+  "build": {
+    "offlineAllow": [
+      "https://cdn.babylonjs.com",
+      "https://assets.babylonjs.com/core",
+      "https://snippet.babylonjs.com",
+      "https://doc.babylonjs.com/",
+      "https://unpkg.com/fflate@0.8.2",
+      "http://x"
+    ]
+  }
+}

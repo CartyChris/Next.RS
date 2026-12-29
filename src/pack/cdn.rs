@@ -83,10 +83,10 @@ pub fn parse(url: &Url) -> Option<CdnRef> {
         "esm.sh" | "esm.sh.cn" => {
             // `/v135/`, `/stable/` prefixes; `*` marks external dependencies.
             let mut p = path.trim_start_matches('/');
-            if let Some((first, rest)) = p.split_once('/') {
-                if first == "stable" || (first.starts_with('v') && first[1..].chars().all(|c| c.is_ascii_digit())) {
-                    p = rest;
-                }
+            if let Some((first, rest)) = p.split_once('/')
+                && (first == "stable" || (first.starts_with('v') && first[1..].chars().all(|c| c.is_ascii_digit())))
+            {
+                p = rest;
             }
             if p.starts_with("gh/") || p.starts_with("pr/") || p.starts_with("jsr/") {
                 return None;

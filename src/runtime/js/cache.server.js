@@ -35,7 +35,7 @@ async function compute(key, fn, ttl, tags) {
         throw e;
       }
     }
-    await new Promise((r) => setTimeout(r, wait));
+    await host.op((o) => host.wait(o, wait));
   }
 }
 

@@ -44,6 +44,21 @@ pub const DOCS: &[(&str, &str, &str)] = &[
         "Rust/WASM and Three.js renderers, Python/OBJ meshes, offline models and mobile controls",
         include_str!("../docs/MODELS.md"),
     ),
+    (
+        "game",
+        "Games that build to one offline HTML file: the Beacon Course template and its testable structure",
+        include_str!("../docs/GAME.md"),
+    ),
+    (
+        "rattle",
+        "Opt-in Rattle tooling for the remaining_budget contract: doctor, init, check, report (no proof has run here)",
+        include_str!("../docs/RATTLE.md"),
+    ),
+    (
+        "linux",
+        "Opt-in Linux guest (unkernel, aarch64 BusyBox) in one offline HTML file: forge linux doctor, list, add",
+        include_str!("../docs/LINUX.md"),
+    ),
 ];
 
 pub fn document(requested: &str) -> Result<(&'static str, &'static str, &'static str)> {
@@ -358,7 +373,7 @@ fn tools() -> Value {
         {
             "name": "forge_ui_themes",
             "title": "Find a forge:ui theme",
-            "description": "The catalog of named looks for forge:ui (`<Theme preset=\"…\">`): forge, liquid-glass, graphite, paper, clinic, midnight, terminal, arcade. Pass `query` with the words the user used (\"frosted Apple-style glass\", \"dense admin\", \"playful game menu\") to get the best matches, each with its settings and how to customize it further.",
+            "description": "The catalog of named looks for forge:ui (`<Theme preset=\"…\">`): forge, liquid-glass, graphite, paper, clinic, midnight, terminal, arcade, rust-glass. Pass `query` with the words the user used (\"frosted Apple-style glass\", \"dense admin\", \"playful game menu\") to get the best matches, each with its settings and how to customize it further.",
             "inputSchema": { "type": "object", "properties": {
                 "query": { "type": "string", "description": "A look described in plain words. Omit to list every theme." }
             } },
@@ -374,7 +389,7 @@ fn tools() -> Value {
         {
             "name": "forge_new",
             "title": "Create a project",
-            "description": "Create a Next.RS project in an empty or missing directory. Run the returned nextCommands in that directory. Pick pocket for a no-install catalog, starter for server-backed React, native for desktop with Rust/SQLite, or a models template for Rust/WASM assets.",
+            "description": "Create a Next.RS project in an empty or missing directory. Run the returned nextCommands in that directory. Pick pocket for a no-install catalog, starter for server-backed React, native for desktop with Rust/SQLite, course for a single-file 3D game, ai-harness for an offline ONNX AI harness, or a models template for Rust/WASM assets.",
             "inputSchema": { "type": "object", "properties": {
                 "dir": { "type": "string", "description": "Directory to create, e.g. \"my-app\"" },
                 "template": { "type": "string", "enum": scaffold::TEMPLATES.iter().map(|t| t.0).collect::<Vec<_>>(), "default": "starter" }
@@ -424,6 +439,24 @@ fn tools() -> Value {
                 "output": { "type": "string", "description": "Output file. Default: next to the input" }
             }, "required": ["input"] },
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true }
+        },
+        {
+            "name": "forge_rattle_report",
+            "title": "Read a Rattle verdict",
+            "description": "Validate a Rattle module's proofs/verdict.json (made by `forge rattle init`) and return the report: the effective verdict (untrusted if axioms or --unproved/.dev options, stale if src/, specs/ or proofs/ changed), reasons and the imported claim. Read-only: runs nothing and proves nothing.",
+            "inputSchema": { "type": "object", "properties": {
+                "dir": { "type": "string", "description": "Module directory (contains MODULE.bazel)", "default": "." }
+            } },
+            "annotations": read_only
+        },
+        {
+            "name": "forge_linux_list",
+            "title": "List Linux guests",
+            "description": "List the Linux guests a project can boot with unkernel: family, arch, bytes, sha256, whether present on this machine, licence and mode (embedded = the BusyBox base inside node_modules/unkernel; local-image = Alpine/Debian from a file the user picks). Read-only: reads local files, downloads nothing.",
+            "inputSchema": { "type": "object", "properties": {
+                "root": { "type": "string", "description": "Project directory (contains node_modules/unkernel)", "default": "." }
+            } },
+            "annotations": read_only
         }
     ])
 }
@@ -555,9 +588,16 @@ async fn call_tool(name: &str, args: &Value) -> Result<Value> {
             scaffold::create(Path::new(dir), template)?;
             let files: Vec<String> = scaffold::TEMPLATES
                 .iter()
-                .find(|t| t.0 == template)
-                .map(|t| t.2.iter().map(|f| f.0.to_string()).collect())
-                .unwrap_or_default();
+                .filter(|t| t.0 == template)
+                .flat_map(|t| t.2.iter().map(|f| f.0))
+                .chain(
+                    scaffold::BINARY_FILES
+                        .iter()
+                        .filter(|(name, _)| *name == template)
+                        .flat_map(|(_, bins)| bins.iter().map(|b| b.0)),
+                )
+                .map(String::from)
+                .collect();
             let commands = scaffold::next_commands(template);
             let text = format!("Created {dir} from the {template} template. Run in {dir}:\n{}", commands.join("\n"));
             Ok(text_result(
@@ -622,6 +662,14 @@ async fn call_tool(name: &str, args: &Value) -> Result<Value> {
             Ok(text_result(text, Some(value)))
         }
         "forge_pack" => pack(args).await,
+        "forge_rattle_report" => {
+            let report = crate::rattle::report(Path::new(arg_str(args, "dir").unwrap_or(".")))?;
+            Ok(text_result(report.human(), Some(serde_json::to_value(&report)?)))
+        }
+        "forge_linux_list" => {
+            let list = crate::linux::list(Path::new(arg_str(args, "root").unwrap_or(".")))?;
+            Ok(text_result(list.human(), Some(serde_json::to_value(&list)?)))
+        }
         other => bail!("Unknown tool \"{other}\". Call tools/list for the available tools."),
     }
 }
@@ -680,7 +728,7 @@ const PROMPTS: &[(&str, &str, &str)] = &[
     (
         "forge_build_game",
         "Plan and build a game with Next.RS",
-        "Build this game with Next.RS: {idea}\n\nWork in this order:\n1. Read the `agents` and `models` docs, then search for the required forge:game APIs and single-html behavior.\n2. Start from `three` for a Three.js game, `models` for the Three.js model editor, `models-rust` for an independent Rust/WebGL2 renderer, `models-mixed` for both, or `vanilla` for 2D canvas. The model editors accept procedural Rust meshes, JSON or triangulated OBJ via the Python converter. Models require Cargo and the wasm32-unknown-unknown target; use npm ci for locked example dependencies.\n3. Use a fixed-step loop, input, independent joystick/actionButton controls, gamepad and adaptiveQuality. Dispose controls and renderer resources on unmount.\n4. For Rust geometry, configure build.wasm and import forge:wasm/<name> with forge:mesh. Keep existing GLSL/EffectComposer games on WebGL; use createRenderer fallback for compatible materials.\n5. Put game UI in forge:ui HUD slots and dialogs; save progress with forge:store.\n6. Run forge_check and type checks, build single-html, and verify real offline rendering and touch behavior in Chromium and WebKit. Report physical-device and hardware-WebGPU checks separately.",
+        "Build this game with Next.RS: {idea}\n\nWork in this order:\n1. Read the `agents` and `models` docs, then search for the required forge:game APIs and single-html behavior.\n2. Start from `course` for a single-file 3D course game, `three` for a Three.js game, `models` for the Three.js model editor, `models-rust` for an independent Rust/WebGL2 renderer, `models-mixed` for both, or `vanilla` for 2D canvas. The model editors accept procedural Rust meshes, JSON or triangulated OBJ via the Python converter. Models require Cargo and the wasm32-unknown-unknown target; use npm ci for locked example dependencies.\n3. Use a fixed-step loop, input, independent joystick/actionButton controls, gamepad and adaptiveQuality. Dispose controls and renderer resources on unmount.\n4. For Rust geometry, configure build.wasm and import forge:wasm/<name> with forge:mesh. Keep existing GLSL/EffectComposer games on WebGL; use createRenderer fallback for compatible materials.\n5. Put game UI in forge:ui HUD slots and dialogs; save progress with forge:store.\n6. Run forge_check and type checks, build single-html, and verify real offline rendering and touch behavior in Chromium and WebKit. Report physical-device and hardware-WebGPU checks separately.",
     ),
 ];
 

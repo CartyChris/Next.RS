@@ -1,4 +1,11 @@
 {
   "title": "Relay · Forge UI",
-  "lang": "en"
+  "lang": "en",
+  "server": {
+    "env": [
+      "DOC_API_TOKEN",
+      "DOC_PASSCODE",
+      "DOC_TRUST_PROXY"
+    ]
+  }
 }

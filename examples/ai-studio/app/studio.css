@@ -1,0 +1,7 @@
+.studio-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.75rem; }
+.studio-item { display: grid; grid-template-columns: 1fr auto; gap: 0.5rem 1rem; align-items: start; padding: 0.85rem 1rem; border-radius: 0.75rem; background: color-mix(in oklab, currentColor 5%, transparent); border: 1px solid color-mix(in oklab, currentColor 12%, transparent); }
+.studio-item[data-state="streaming"] { border-color: color-mix(in oklab, var(--forge-accent, #4c7dff) 70%, transparent); box-shadow: 0 0 0 3px color-mix(in oklab, var(--forge-accent, #4c7dff) 18%, transparent); }
+.studio-out { grid-column: 1 / -1; margin: 0; font-size: 0.9rem; line-height: 1.5; white-space: pre-wrap; opacity: 0.9; min-height: 1.4em; }
+.studio-pre { margin: 0; max-height: 14rem; overflow: auto; font-size: 0.78rem; padding: 0.75rem; border-radius: 0.5rem; background: color-mix(in oklab, currentColor 6%, transparent); }
+.studio-meter { display: flex; gap: 0.35rem; align-items: end; height: 2rem; }
+.studio-meter span { width: 0.4rem; border-radius: 0.2rem; background: var(--forge-accent, #4c7dff); transition: height 120ms; }

@@ -1,6 +1,8 @@
 name: Forge UI
 
 on:
+  push:
+    branches: ['brief/**']
   pull_request:
     paths:
       - ".github/workflows/forge-ui.yml"

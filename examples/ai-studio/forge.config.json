@@ -1,0 +1,20 @@
+{
+  "title": "AI Studio \u00b7 Effect workflow + LiveKit voice",
+  "server": {
+    "env": [
+      "LIVEKIT_API_KEY",
+      "LIVEKIT_API_SECRET",
+      "LIVEKIT_URL",
+      "STUDIO_SESSION_TOKEN",
+      "STUDIO_TRUST_PROXY"
+    ]
+  },
+  "build": {
+    "offlineAllow": [
+      "https://api.openai.com/v1",
+      "https://api.anthropic.com/v1",
+      "https://generativelanguage.googleapis.com/v1beta",
+      "http://localhost:11434"
+    ]
+  }
+}

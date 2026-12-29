@@ -1,8 +1,13 @@
 //! Static analysis of app source with the Oxc parser: one parse yields the
 //! module's export names, literal config exports, and security-policy violations.
 
-use std::{collections::BTreeMap, fmt, path::Path};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    path::{Path, PathBuf},
+};
 
+use crate::config::Capability;
 use anyhow::{Result, bail};
 use oxc::{
     allocator::Allocator,
@@ -53,6 +58,8 @@ pub struct Analysis {
     /// `export const name = <number|boolean literal>`.
     pub literals: BTreeMap<String, Literal>,
     pub violations: Vec<Violation>,
+    /// Specifiers of `import("literal")` expressions: what the module lazy-loads.
+    pub dynamic_imports: Vec<String>,
 }
 
 impl Analysis {
@@ -73,6 +80,19 @@ impl Analysis {
 /// Specifiers app code may never import: engine internals and generated files.
 pub fn is_internal_specifier(spec: &str) -> bool {
     spec.starts_with("ext:") || spec.starts_with("forge:internal") || spec.contains(".forge/generated")
+}
+
+/// Case-insensitive file systems (macOS, Windows): `.FORGE` is `.forge` there.
+pub const FOLD_PATH_CASE: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+
+/// Whether `path` is `dir` or inside it, by components; `fold` compares them case-insensitively.
+/// Both should be canonical (or lexically normalized) already.
+pub fn path_is_under(path: &Path, dir: &Path, fold: bool) -> bool {
+    if !fold {
+        return path.starts_with(dir);
+    }
+    let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    lower(path).starts_with(lower(dir))
 }
 
 /// 1-based line and column (in characters) of a byte offset.
@@ -136,8 +156,9 @@ pub fn analyze(file: &str, source: &str, policy: Policy) -> Result<Analysis> {
         }
     }
 
-    let mut scan = Scan { file, source, policy, out: &mut out.violations };
+    let mut scan = Scan { file, source, policy, out: &mut out.violations, dynamic_imports: Vec::new() };
     scan.visit_program(&parsed.program);
+    out.dynamic_imports = scan.dynamic_imports;
     Ok(out)
 }
 
@@ -146,6 +167,7 @@ struct Scan<'s> {
     source: &'s str,
     policy: Policy,
     out: &'s mut Vec<Violation>,
+    dynamic_imports: Vec<String>,
 }
 
 impl Scan<'_> {
@@ -175,14 +197,14 @@ impl Scan<'_> {
         if self.policy.allow_eval {
             return;
         }
-        if let Expression::Identifier(id) = callee.without_parentheses() {
-            if id.name == "Function" {
-                self.report(
-                    span,
-                    Rule::NewFunction,
-                    "`new Function` compiles code from strings and is denied (security.allowEval)".into(),
-                );
-            }
+        if let Expression::Identifier(id) = callee.without_parentheses()
+            && id.name == "Function"
+        {
+            self.report(
+                span,
+                Rule::NewFunction,
+                "`new Function` compiles code from strings and is denied (security.allowEval)".into(),
+            );
         }
     }
 }
@@ -196,12 +218,12 @@ impl<'a> Visit<'a> for Scan<'_> {
     }
 
     fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
-        if !self.policy.allow_eval && it.property.name == "eval" {
-            if let Expression::Identifier(obj) = it.object.without_parentheses() {
-                if matches!(obj.name.as_str(), "globalThis" | "window" | "self") {
-                    self.report(it.span, Rule::Eval, "`eval` is denied (security.allowEval)".into());
-                }
-            }
+        if !self.policy.allow_eval
+            && it.property.name == "eval"
+            && let Expression::Identifier(obj) = it.object.without_parentheses()
+            && matches!(obj.name.as_str(), "globalThis" | "window" | "self")
+        {
+            self.report(it.span, Rule::Eval, "`eval` is denied (security.allowEval)".into());
         }
         walk::walk_static_member_expression(self, it);
     }
@@ -229,11 +251,143 @@ impl<'a> Visit<'a> for Scan<'_> {
     }
 
     fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
-        if let Expression::StringLiteral(s) = it.source.without_parentheses() {
-            self.check_specifier(s.span, s.value.as_str());
+        match it.source.without_parentheses() {
+            Expression::StringLiteral(s) => {
+                self.check_specifier(s.span, s.value.as_str());
+                self.dynamic_imports.extend(s.value.as_str().map(str::to_string));
+            }
+            // import(`https://…`): a template without substitutions is a literal too.
+            Expression::TemplateLiteral(t) if t.expressions.is_empty() && t.quasis.len() == 1 => {
+                self.check_specifier(t.span, t.quasis[0].value.cooked.as_ref().and_then(|c| c.as_str()));
+            }
+            _ => {}
         }
         walk::walk_import_expression(self, it);
     }
+}
+
+/// Host op families (`server.capabilities`) a module appears to use. Best effort: it reads
+/// globals, `forge:*` imports and `env` lookups, so a shadowing local can over-report.
+pub fn capability_uses(file: &str, source: &str) -> Result<std::collections::BTreeSet<Capability>> {
+    let allocator = Allocator::default();
+    let source_type = SourceType::from_path(Path::new(file)).unwrap_or_else(|_| SourceType::tsx());
+    let parsed = Parser::new(&allocator, source, source_type).parse();
+    if parsed.fatal_error || parsed.diagnostics.has_errors() {
+        bail!("{file}: syntax error");
+    }
+    struct Uses(std::collections::BTreeSet<Capability>);
+    impl<'a> Visit<'a> for Uses {
+        fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+            match it.name.as_str() {
+                "fetch" => self.0.insert(Capability::Fetch),
+                "setTimeout" | "setInterval" => self.0.insert(Capability::Timers),
+                "crypto" => self.0.insert(Capability::Random),
+                _ => false,
+            };
+        }
+        fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
+            let object = match it.object.without_parentheses() {
+                Expression::Identifier(id) => Some(id.name.as_str()),
+                _ => None,
+            };
+            match (object, it.property.name.as_str()) {
+                (Some("Math"), "random") => {
+                    self.0.insert(Capability::Random);
+                }
+                (Some("process"), "env") => {}
+                (_, "env") if !matches!(it.object.without_parentheses(), Expression::ImportMeta(_)) => {
+                    self.0.insert(Capability::Env);
+                }
+                _ => {}
+            }
+            walk::walk_static_member_expression(self, it);
+        }
+        fn visit_binding_property(&mut self, it: &BindingProperty<'a>) {
+            if matches!(&it.key, PropertyKey::StaticIdentifier(k) if k.name == "env") {
+                self.0.insert(Capability::Env);
+            }
+            walk::walk_binding_property(self, it);
+        }
+        fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
+            let caps: &[Capability] = match it.source.value.as_str() {
+                Some("forge:cache") => &[Capability::Cache],
+                Some("forge:realtime") => &[Capability::Realtime],
+                Some("forge:ai") => &[Capability::Fetch],
+                Some("forge:n8n") => &[Capability::Fetch, Capability::Timers],
+                _ => &[],
+            };
+            self.0.extend(caps.iter().copied());
+        }
+    }
+    let mut uses = Uses(Default::default());
+    uses.visit_program(&parsed.program);
+    let exports_socket = analyze(file, source, Policy { allow_eval: true })?.has("socket");
+    if exports_socket {
+        uses.0.insert(Capability::Realtime);
+    }
+    Ok(uses.0)
+}
+
+const CAPABILITY_SUMMARY: &str = "server.capabilities: uses ";
+
+/// Whether a [`capability_report`] line is the summary: a note, not a warning. Only the lines
+/// about undeclared families are warnings.
+pub fn is_capability_summary(line: &str) -> bool {
+    line.starts_with(CAPABILITY_SUMMARY)
+}
+
+/// `server.capabilities`: what app code appears to use against what it declares (best effort).
+/// The first line is the summary ([`is_capability_summary`]), then one per undeclared family.
+pub fn capability_report(project: &crate::config::Project) -> Result<Vec<String>> {
+    let Some(declared) = &project.config.server.capabilities else { return Ok(Vec::new()) };
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if entry.file_name() != "node_modules" {
+                    walk(&path, out);
+                }
+            } else if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| matches!(e, "js" | "jsx" | "ts" | "tsx" | "mjs" | "mts"))
+            {
+                out.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&project.app_dir(), &mut files);
+    files.sort();
+    let mut first: std::collections::BTreeMap<Capability, String> = Default::default();
+    for file in files {
+        let rel = file.strip_prefix(&project.root).unwrap_or(&file).to_string_lossy().replace('\\', "/");
+        let source = std::fs::read_to_string(&file)?;
+        for cap in capability_uses(&rel, &source)? {
+            first.entry(cap).or_insert_with(|| rel.clone());
+        }
+    }
+    let list = |caps: &mut dyn Iterator<Item = Capability>| {
+        let mut v: Vec<&str> = caps.map(|c| c.as_str()).collect();
+        v.sort_unstable();
+        v.dedup();
+        if v.is_empty() { "nothing".to_string() } else { v.join(", ") }
+    };
+    let mut out = vec![format!(
+        "{CAPABILITY_SUMMARY}{}; declares {}",
+        list(&mut first.keys().copied()),
+        list(&mut declared.iter().copied())
+    )];
+    for (cap, file) in &first {
+        if !declared.contains(cap) {
+            out.push(format!(
+                "server code appears to use `{}`, which server.capabilities does not declare ({file})",
+                cap.as_str()
+            ));
+        }
+    }
+    Ok(out)
 }
 
 /// A `new URL("./relative", import.meta.url)` expression: byte range and specifier.
@@ -242,6 +396,8 @@ pub struct AssetUrl {
     pub start: usize,
     pub end: usize,
     pub specifier: String,
+    /// The first argument of `new Worker(…, { type: "module" })`.
+    pub module_worker: bool,
 }
 
 /// Find every `new URL("./x" | "../x", import.meta.url)` in a module (workers, wasm, models…).
@@ -252,9 +408,24 @@ pub fn find_asset_urls(file: &str, source: &str) -> Result<Vec<AssetUrl>> {
     if parsed.fatal_error || parsed.diagnostics.has_errors() {
         bail!("{file}: syntax error");
     }
-    struct Finder(Vec<AssetUrl>);
+    struct Finder(Vec<AssetUrl>, Vec<u32>);
     impl<'a> Visit<'a> for Finder {
         fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
+            let is_worker =
+                matches!(it.callee.without_parentheses(), Expression::Identifier(id) if id.name == "Worker");
+            if is_worker
+                && let (Some(Expression::NewExpression(url)), Some(Expression::ObjectExpression(options))) = (
+                    it.arguments.first().and_then(|a| a.as_expression()),
+                    it.arguments.get(1).and_then(|a| a.as_expression()),
+                )
+                && options.properties.iter().any(|p| {
+                    matches!(p, ObjectPropertyKind::ObjectProperty(p)
+                        if p.key.static_name().is_some_and(|k| k == "type")
+                            && matches!(&p.value, Expression::StringLiteral(v) if v.value == "module"))
+                })
+            {
+                self.1.push(url.span.start);
+            }
             let is_url = matches!(it.callee.without_parentheses(), Expression::Identifier(id) if id.name == "URL");
             if is_url && it.arguments.len() == 2 {
                 let spec = match it.arguments[0].as_expression() {
@@ -266,21 +437,19 @@ pub fn find_asset_urls(file: &str, source: &str) -> Result<Vec<AssetUrl>> {
                     Some(Expression::StaticMemberExpression(m))
                         if m.property.name == "url" && matches!(m.object.without_parentheses(), Expression::ImportMeta(_))
                 );
-                if let (Some(spec), true) = (spec, base_is_meta_url) {
-                    if spec.starts_with("./") || spec.starts_with("../") {
-                        self.0.push(AssetUrl {
-                            start: it.span.start as usize,
-                            end: it.span.end as usize,
-                            specifier: spec,
-                        });
-                        return;
-                    }
+                if let (Some(spec), true) = (spec, base_is_meta_url)
+                    && (spec.starts_with("./") || spec.starts_with("../"))
+                {
+                    let module_worker = self.1.contains(&it.span.start);
+                    let (start, end) = (it.span.start as usize, it.span.end as usize);
+                    self.0.push(AssetUrl { start, end, specifier: spec, module_worker });
+                    return;
                 }
             }
             walk::walk_new_expression(self, it);
         }
     }
-    let mut finder = Finder(Vec::new());
+    let mut finder = Finder(Vec::new(), Vec::new());
     finder.visit_program(&parsed.program);
     Ok(finder.0)
 }
@@ -291,6 +460,14 @@ mod tests {
 
     fn rules(src: &str) -> Vec<Rule> {
         analyze("app/page.tsx", src, Policy::default()).unwrap().violations.into_iter().map(|v| v.rule).collect()
+    }
+
+    #[test]
+    fn counts_literal_dynamic_imports() {
+        let specs = |src: &str| analyze("app/page.js", src, Policy::default()).unwrap().dynamic_imports;
+        assert_eq!(specs("export const f = () => import('./heavy.js');"), ["./heavy.js"]);
+        assert!(specs("const a = import(`./x.js`); const b = import(name); import './c.js';").is_empty());
+        assert_eq!(specs("x ? import('./a.js') : import(\"pkg\");"), ["./a.js", "pkg"]);
     }
 
     #[test]
@@ -312,6 +489,24 @@ mod tests {
         assert_eq!(rules("export * from 'ext:forge_cache';"), [Rule::InternalImport]);
         assert_eq!(rules("const m = await import('forge:internal/server');"), [Rule::InternalImport]);
         assert_eq!(rules("import x from '../.forge/generated/runtime/server.js';"), [Rule::InternalImport]);
+    }
+
+    #[test]
+    fn template_literal_dynamic_imports_are_checked_too() {
+        assert_eq!(rules("const m = import(`https://cdn.example/x.js`);"), [Rule::RemoteImport]);
+        assert_eq!(rules("const m = import(`../.forge/generated/runtime/store.js`);"), [Rule::InternalImport]);
+        assert_eq!(rules("const m = import(`./${name}.js`);"), []);
+    }
+
+    #[test]
+    fn paths_under_a_directory_with_and_without_case_folding() {
+        let gen_dir = Path::new("/p/.forge/generated");
+        assert!(path_is_under(Path::new("/p/.forge/generated/runtime/store.js"), gen_dir, false));
+        assert!(path_is_under(gen_dir, gen_dir, false));
+        assert!(!path_is_under(Path::new("/p/.forge/generated-x/a.js"), gen_dir, false));
+        assert!(!path_is_under(Path::new("/p/.FORGE/generated/a.js"), gen_dir, false));
+        assert!(path_is_under(Path::new("/p/.FORGE/Generated/a.js"), gen_dir, true));
+        assert!(!path_is_under(Path::new("/p/app/a.js"), gen_dir, true));
     }
 
     #[test]
@@ -350,6 +545,16 @@ mod tests {
         let specs: Vec<_> = found.iter().map(|f| f.specifier.as_str()).collect();
         assert_eq!(specs, ["./sim.worker.ts", "../models/net.onnx"]);
         assert_eq!(&src[found[0].start..found[0].end], "new URL('./sim.worker.ts', import.meta.url)");
+        assert_eq!(found.iter().map(|f| f.module_worker).collect::<Vec<_>>(), [true, false]);
+        let kinds =
+            |src: &str| find_asset_urls("a.js", src).unwrap().iter().map(|f| f.module_worker).collect::<Vec<_>>();
+        assert_eq!(kinds("new Worker(new URL('./w.js', import.meta.url))"), [false]);
+        assert_eq!(kinds("new Worker(new URL('./w.js', import.meta.url), { type: 'classic' })"), [false]);
+        assert_eq!(
+            kinds("new Worker(new URL('./w.js', import.meta.url), { \"type\": \"module\", name: 'py' })"),
+            [true]
+        );
+        assert_eq!(kinds("new SharedWorker(new URL('./w.js', import.meta.url), { type: 'module' })"), [false]);
     }
 
     #[test]

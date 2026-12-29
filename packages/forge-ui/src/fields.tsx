@@ -1,6 +1,8 @@
-import { useId, useImperativeHandle, useRef, useState } from "react";
-import type { ComponentPropsWithRef, ReactNode } from "react";
+import { useEffect, useId, useImperativeHandle, useRef, useState } from "react";
+import type { CSSProperties, ComponentPropsWithRef, PointerEvent, ReactNode } from "react";
 import { Icon } from "./icon";
+import { useLens } from "./lens";
+import { decayVelocity, lensStretch, snapToStep, valueRatio } from "./lens-state";
 import { IconButton } from "./primitives";
 
 export interface FieldContent {
@@ -216,19 +218,41 @@ export interface SegmentedControlProps extends Omit<ChoiceGroupProps, "descripti
   size?: "sm" | "md";
   /** Hide the visible label (it still names the group for assistive technology). */
   hideLabel?: boolean;
+  /** Draw the track and its lens opaque, even under `surface="glass"`. */
+  solid?: boolean;
 }
 
-/** Two to five mutually exclusive views or modes, shown as one joined control. */
+/**
+ * Two to five mutually exclusive views or modes, shown as one joined control. Native radios,
+ * so forms and arrow keys work as usual; press and drag to slide a glass lens across the
+ * options, release to pick one, Escape to keep the current one.
+ */
 export function SegmentedControl(props: SegmentedControlProps) {
-  const { name, label, options, disabled, size = "md", hideLabel, className = "" } = props;
+  const { name, label, options, disabled, size = "md", hideLabel, solid, className = "" } = props;
   const choice = useChoice(props);
+  const inputs = useRef<Array<HTMLInputElement | null>>([]);
+  const lens = useLens<HTMLDivElement>({
+    selector: ":scope > .forge-ui-segment",
+    disabled: options.map((option) => Boolean(disabled || option.disabled)),
+    selected: () => inputs.current.findIndex((input) => input?.checked),
+    onCommit(index) {
+      const input = inputs.current[index];
+      input?.focus({ preventScroll: true });
+      // A real click, so the browser checks the radio and fires one change event.
+      input?.click();
+    },
+  });
   return (
-    <fieldset className={`forge-ui-fieldset forge-ui-segmented ${className}`} disabled={disabled} data-size={size}>
+    <fieldset className={`forge-ui-fieldset forge-ui-segmented ${className}`} disabled={disabled} data-size={size}
+      data-solid={solid || undefined}>
       <legend className={hideLabel ? "forge-ui-visually-hidden" : "forge-ui-field-label"}>{label}</legend>
-      <div className="forge-ui-segmented-track">
-        {options.map((option) => (
-          <label key={option.value} className="forge-ui-segment">
-            <input type="radio" name={name} value={option.value} disabled={option.disabled} {...choice(option)} />
+      <div ref={lens.track} className="forge-ui-segmented-track" data-lens={lens.dragging ? "lifted" : undefined}
+        {...lens.trackProps}>
+        <span ref={lens.lens} className="forge-ui-lens" aria-hidden="true" />
+        {options.map((option, index) => (
+          <label key={option.value} className="forge-ui-segment" data-preview={index === lens.preview || undefined}>
+            <input ref={(input) => { inputs.current[index] = input; }} type="radio" name={name} value={option.value}
+              disabled={option.disabled} {...choice(option)} />
             <span>{option.label}</span>
           </label>
         ))}
@@ -240,14 +264,95 @@ export function SegmentedControl(props: SegmentedControlProps) {
 export interface SliderProps extends FieldContent, Omit<ComponentPropsWithRef<"input">, "type" | "children"> {
   /** Show the current value beside the label. A function formats it. */
   showValue?: boolean | ((value: number) => ReactNode);
+  /** Draw the glass lens opaque, even under `surface="glass"`. */
+  solid?: boolean;
 }
 
-/** A number picked from a range. */
-export function Slider({ id, label, description, error, showValue, className = "", onChange, ...props }: SliderProps) {
+/**
+ * A number picked from a range: a native `<input type=range>`, so forms, keys and assistive
+ * technology work as usual. A decorative glass lens over the thumb stretches with drag speed and
+ * settles when the drag stops; it animates only while dragging or settling.
+ */
+export function Slider({ id, label, description, error, showValue, solid, className = "", onChange, ...props }: SliderProps) {
   const ids = useField(id, props["aria-describedby"], description, error);
-  const initial = Number(props.value ?? props.defaultValue ?? ((Number(props.min ?? 0) + Number(props.max ?? 100)) / 2));
-  const [current, setCurrent] = useState(initial);
-  const shown = props.value === undefined ? current : Number(props.value);
+  const min = Number(props.min ?? 0);
+  const max = Number(props.max ?? 100);
+  const step = props.step === "any" ? "any" : Number(props.step ?? 1);
+  const snap = (value: number) => snapToStep(value, min, max, step);
+  const [current, setCurrent] = useState(() => snap(Number(props.value ?? props.defaultValue ?? (min + max) / 2)));
+  const shown = props.value === undefined ? current : snap(Number(props.value));
+  const lens = useRef<HTMLSpanElement>(null);
+  const drag = useRef({ active: false, x: 0, t: 0, velocity: 0, last: 0, frame: 0 });
+
+  const tick = (now: number) => {
+    const d = drag.current;
+    d.velocity = decayVelocity(d.velocity, Math.min(64, now - d.last));
+    d.last = now;
+    const scale = lensStretch(d.velocity);
+    const el = lens.current;
+    if (!d.active && d.velocity === 0) {
+      d.frame = 0;
+      if (el) el.style.transform = "";
+      return;
+    }
+    if (el) el.style.transform = `scale(${scale}, ${1 / Math.sqrt(scale)})`;
+    d.frame = requestAnimationFrame(tick);
+  };
+  const stop = () => {
+    drag.current.active = false;
+    lens.current?.removeAttribute("data-dragging");
+  };
+  const rest = () => {
+    const d = drag.current;
+    stop();
+    d.velocity = 0;
+    cancelAnimationFrame(d.frame);
+    d.frame = 0;
+    if (lens.current) lens.current.style.transform = "";
+  };
+
+  useEffect(() => {
+    window.addEventListener("resize", rest);
+    return () => {
+      window.removeEventListener("resize", rest);
+      cancelAnimationFrame(drag.current.frame);
+    };
+  }, []);
+
+  const pointer = {
+    onPointerDown(event: PointerEvent<HTMLInputElement>) {
+      props.onPointerDown?.(event);
+      if (!event.isPrimary || typeof matchMedia !== "function" || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      const d = drag.current;
+      Object.assign(d, { active: true, x: event.clientX, t: event.timeStamp, velocity: 0, last: performance.now() });
+      lens.current?.setAttribute("data-dragging", "");
+      // Keep the moves and the release even when the pointer leaves the track.
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+      if (!d.frame) d.frame = requestAnimationFrame(tick);
+    },
+    onPointerMove(event: PointerEvent<HTMLInputElement>) {
+      props.onPointerMove?.(event);
+      const d = drag.current;
+      if (!d.active || event.timeStamp <= d.t) return;
+      const instant = (event.clientX - d.x) / (event.timeStamp - d.t);
+      d.velocity = d.velocity * 0.5 + instant * 0.5;
+      d.x = event.clientX;
+      d.t = event.timeStamp;
+    },
+    onPointerUp(event: PointerEvent<HTMLInputElement>) {
+      props.onPointerUp?.(event);
+      stop();
+    },
+    onPointerCancel(event: PointerEvent<HTMLInputElement>) {
+      props.onPointerCancel?.(event);
+      stop();
+    },
+    onLostPointerCapture(event: PointerEvent<HTMLInputElement>) {
+      props.onLostPointerCapture?.(event);
+      stop();
+    },
+  };
+
   const output = showValue ? (
     <output className="forge-ui-slider-value" htmlFor={ids.fieldId}>
       {typeof showValue === "function" ? showValue(shown) : shown}
@@ -255,13 +360,16 @@ export function Slider({ id, label, description, error, showValue, className = "
   ) : null;
   return (
     <Field ids={ids} label={label} description={description} error={error}>
-      <div className="forge-ui-slider-row">
-        <input {...props} type="range" id={ids.fieldId} className={`forge-ui-slider ${className}`}
-          aria-describedby={ids.describedBy}
-          onChange={(event) => {
-            setCurrent(event.currentTarget.valueAsNumber);
-            onChange?.(event);
-          }} />
+      <div className="forge-ui-slider-row" data-solid={solid || undefined}>
+        <div className="forge-ui-slider-track" style={{ "--forge-ui-slider-ratio": valueRatio(shown, min, max) } as CSSProperties}>
+          <input {...props} {...pointer} type="range" id={ids.fieldId} className={`forge-ui-slider ${className}`}
+            aria-describedby={ids.describedBy}
+            onChange={(event) => {
+              setCurrent(snap(event.currentTarget.valueAsNumber));
+              onChange?.(event);
+            }} />
+          <span ref={lens} className="forge-ui-slider-lens" aria-hidden="true" />
+        </div>
         {output}
       </div>
     </Field>

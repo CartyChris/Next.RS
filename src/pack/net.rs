@@ -103,14 +103,12 @@ impl Guard {
         }
         // A public-looking name may still point inside. Where local DNS cannot answer (some
         // proxies resolve names themselves) the proxy decides.
-        if let (Some(url::Host::Domain(d)), Some(port)) = (url.host(), url.port_or_known_default()) {
-            if let Ok(Ok(addrs)) =
+        if let (Some(url::Host::Domain(d)), Some(port)) = (url.host(), url.port_or_known_default())
+            && let Ok(Ok(addrs)) =
                 tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((d, port))).await
-            {
-                if addrs.into_iter().any(|a| is_private(a.ip())) {
-                    return Err(refuse());
-                }
-            }
+            && addrs.into_iter().any(|a| is_private(a.ip()))
+        {
+            return Err(refuse());
         }
         Ok(())
     }
@@ -153,12 +151,11 @@ impl Http {
         let fresh = std::fs::metadata(&body)
             .and_then(|m| m.modified())
             .is_ok_and(|t| self.offline || t.elapsed().unwrap_or(TTL) < TTL);
-        if fresh {
-            if let (Ok(bytes), Ok(m)) = (std::fs::read(&body), std::fs::read(&meta)) {
-                if let Ok(m) = serde_json::from_slice::<Meta>(&m) {
-                    return Ok(Fetched { bytes, content_type: m.content_type, url: Url::parse(&m.url)? });
-                }
-            }
+        if fresh
+            && let (Ok(bytes), Ok(m)) = (std::fs::read(&body), std::fs::read(&meta))
+            && let Ok(m) = serde_json::from_slice::<Meta>(&m)
+        {
+            return Ok(Fetched { bytes, content_type: m.content_type, url: Url::parse(&m.url)? });
         }
         if self.offline {
             bail!("{url} is not in the download cache (offline)");

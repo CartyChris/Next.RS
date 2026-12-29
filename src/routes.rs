@@ -277,6 +277,12 @@ pub fn split_path(path: &str) -> Option<Vec<String>> {
         .collect()
 }
 
+/// The worker-pinning key for a socket route: the same decoded segments routing matches on,
+/// so URL aliases of one room (`%72`, `//`, a trailing `/`) share a worker.
+pub fn pin_key(path: &str) -> String {
+    split_path(path).map_or_else(|| path.to_string(), |parts| format!("/{}", parts.join("/")))
+}
+
 pub fn match_segments(segments: &[Segment], parts: &[String]) -> Option<Params> {
     let mut params = Params::new();
     for (i, seg) in segments.iter().enumerate() {

@@ -1,0 +1,23 @@
+{
+  "name": "forge-linux-lab",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "postinstall": "node tools/prepare.mjs",
+    "prepare-kernel": "node tools/prepare.mjs",
+    "dev": "node tools/prepare.mjs && forge dev",
+    "build": "node tools/prepare.mjs && forge build --target single-html --offline",
+    "test": "node --test test/*.test.mjs",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "unkernel": "0.3.0-261211-8c60aa6"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "typescript": "5.9.3"
+  }
+}

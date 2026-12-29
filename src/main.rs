@@ -1,3 +1,7 @@
+// The async command tree (main -> run -> build -> Rolldown, behind catch_unwind) is deeper than
+// rustc's default query depth when built without incremental compilation (release, CI).
+#![recursion_limit = "256"]
+
 use std::{net::SocketAddr, path::PathBuf};
 
 use anyhow::{Context, Result};
@@ -56,6 +60,21 @@ enum Command {
         /// Development build (no minification, sourcemaps).
         #[arg(long)]
         dev: bool,
+        /// single-html: fail on any runtime URL not in build.offlineAllow, and add a strict CSP.
+        #[arg(long)]
+        offline: bool,
+    },
+    /// Report what a single HTML file contains: section sizes, inlined payloads and duplicates,
+    /// workers, WASM, runtime URLs, and whether it runs fully offline.
+    Inspect {
+        file: PathBuf,
+        /// Print JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+        /// URL prefix to class as `allowed` instead of `runtime` (repeatable). For
+        /// `<project>/dist/index.html`, the project's `build.offlineAllow` is applied too.
+        #[arg(long = "allow", value_name = "PREFIX")]
+        allow: Vec<String>,
     },
     /// Serve a `server` build from .forge/.
     Start {
@@ -160,6 +179,197 @@ enum Command {
         #[arg(long, short)]
         port: Option<u16>,
     },
+    /// What this machine needs per feature (node, wasm target, Playwright, Tauri...), each with
+    /// the exact fix; inside a project, also checks forge.config.json against --target. Exits 0.
+    Doctor {
+        #[arg(long)]
+        json: bool,
+        /// Check one feature only.
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(nextrs::doctor::FEATURES))]
+        feature: Option<String>,
+        /// Target to check the current project's config against.
+        #[arg(long, short, default_value = "server")]
+        target: Target,
+    },
+    /// Opt-in tooling for proving the remaining_budget contract with Anthropic Rattle (unaudited
+    /// research software). Proofs need an isolated x86-64 Linux runner; see `forge docs --read rattle`.
+    Rattle {
+        #[command(subcommand)]
+        command: RattleCommand,
+    },
+    /// Opt-in Linux guest (unkernel, aarch64) for a project's page: check the machine, list what
+    /// can boot, and lock the embedded BusyBox base. Never downloads a kernel or an image.
+    Linux {
+        #[command(subcommand)]
+        command: LinuxCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum LinuxCommand {
+    /// Node with standard JSPI (24.20+) for Node boots, unkernel in node_modules, the lock, and
+    /// the browsers upstream names. Always exits 0.
+    Doctor {
+        #[arg(default_value = ".")]
+        root: PathBuf,
+        #[arg(long)]
+        json: bool,
+        /// The node binary to check (default: `node` on PATH).
+        #[arg(long)]
+        node: Option<PathBuf>,
+    },
+    /// Distros: family, arch, size, sha256, whether present here, licence and modes
+    /// (embedded / local-image).
+    List {
+        #[arg(default_value = ".")]
+        root: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Write linux.lock.json for the base system in node_modules/unkernel (idempotent).
+    Add {
+        /// busybox (alpine and debian need a local image picked in the page)
+        distro: String,
+        #[arg(default_value = ".")]
+        root: PathBuf,
+        /// Embed the kernel bundle in the single HTML.
+        #[arg(long)]
+        embed: bool,
+    },
+}
+
+fn linux(command: LinuxCommand) -> Result<()> {
+    use nextrs::linux;
+    match command {
+        LinuxCommand::Doctor { root, json, node } => {
+            let report = linux::doctor(&root, node.as_deref());
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", report.human());
+            }
+        }
+        LinuxCommand::List { root, json } => {
+            let list = linux::list(&root)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            } else {
+                print!("{}", list.human());
+            }
+        }
+        LinuxCommand::Add { distro, root, embed } => match linux::add(&root, &distro, embed)? {
+            linux::Added::Wrote(path, text) => println!("{text}  wrote   {}", path.display()),
+            linux::Added::Unchanged(path, text) => println!("{text}  unchanged {}", path.display()),
+        },
+    }
+    Ok(())
+}
+
+#[derive(Subcommand)]
+enum RattleCommand {
+    /// Check whether this host can run proofs (arch, AVX2, bazel, toolchain, memory). Always exits 0.
+    Doctor {
+        #[arg(long)]
+        json: bool,
+        /// Pinned Rattle toolchain (default: $RATTLE_TOOLCHAIN).
+        #[arg(long)]
+        toolchain: Option<PathBuf>,
+    },
+    /// Scaffold a separate Bazel module for remaining_budget. Never overwrites; executes nothing.
+    Init {
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+        #[arg(long)]
+        toolchain: Option<PathBuf>,
+    },
+    /// Run `bazel build //:remaining_budget` when doctor is satisfied; otherwise print NOT RUN
+    /// and exit 3.
+    Check {
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+        #[arg(long)]
+        toolchain: Option<PathBuf>,
+        /// Seconds before the build is killed.
+        #[arg(long, default_value_t = 3600)]
+        timeout: u64,
+    },
+    /// Validate proofs/verdict.json against the current inputs (stale/untrusted). Exits 0 only
+    /// for an effective pass.
+    Report {
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn rattle(command: RattleCommand) -> Result<i32> {
+    use nextrs::rattle::{self, CheckOutcome, RunStatus};
+    match command {
+        RattleCommand::Doctor { json, toolchain } => {
+            let doctor = rattle::doctor(toolchain.as_deref());
+            if json {
+                println!("{}", serde_json::to_string_pretty(&doctor)?);
+            } else {
+                print!("{}", doctor.human());
+            }
+            Ok(0)
+        }
+        RattleCommand::Init { dir, toolchain } => {
+            let report = rattle::init(&dir, toolchain.as_deref())?;
+            for p in &report.written {
+                println!("  wrote   {}", p.display());
+            }
+            for p in &report.skipped {
+                println!("  same    {}", p.display());
+            }
+            println!(
+                "Templates are not checked against upstream rattle {}; edit them from the upstream guide, then run `forge rattle check {}` on a runner.",
+                rattle::REV,
+                dir.display()
+            );
+            Ok(0)
+        }
+        RattleCommand::Check { dir, toolchain, timeout } => {
+            let doctor = rattle::doctor(toolchain.as_deref());
+            let runner = rattle::Bazel {
+                program: doctor.bazel.clone().unwrap_or_else(|| "bazel".into()),
+                toolchain: doctor.toolchain.clone().unwrap_or_default(),
+                timeout: std::time::Duration::from_secs(timeout),
+            };
+            let outcome = rattle::check(&dir, &doctor, &runner)?;
+            match &outcome {
+                CheckOutcome::NotRun { reasons, commands } => {
+                    println!("NOT RUN: {}", reasons.join("; "));
+                    println!("Nothing was proved. Reproduce on an isolated x86-64 Linux runner with AVX2:");
+                    for c in commands {
+                        println!("  $ {c}");
+                    }
+                }
+                CheckOutcome::Ran { status, log, report } => {
+                    match status {
+                        RunStatus::Success => {}
+                        RunStatus::Failed(code) => println!("bazel build failed (exit {code:?})"),
+                        RunStatus::TimedOut => println!("bazel build timed out after {timeout} s"),
+                    }
+                    println!("log: {}", log.display());
+                    if let Some(r) = report {
+                        print!("{}", r.human());
+                    }
+                }
+            }
+            Ok(outcome.exit_code())
+        }
+        RattleCommand::Report { dir, json } => {
+            let report = rattle::report(&dir)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", report.human());
+            }
+            Ok(if report.verdict == rattle::Verdict::Pass { 0 } else { 1 })
+        }
+    }
 }
 
 fn addr(project: &Project, host: Option<String>, port: Option<u16>) -> Result<SocketAddr> {
@@ -210,6 +420,21 @@ async fn main() {
 
 async fn run(cli: Cli) -> Result<()> {
     match cli.command {
+        Command::Linux { command } => linux(command)?,
+        Command::Rattle { command } => {
+            let code = rattle(command)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Command::Doctor { json, feature, target } => {
+            let report = nextrs::doctor::run(&std::env::current_dir()?, feature.as_deref(), target);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", report.human());
+            }
+        }
         Command::New { dir, template } => {
             scaffold::create(&dir, &template)?;
             println!("Created {} ({template}). Run in the new directory:\n", dir.display());
@@ -227,8 +452,14 @@ async fn run(cli: Cli) -> Result<()> {
                 other => anyhow::bail!("forge dev serves the server or single-html target, not {}", other.as_str()),
             }
         }
-        Command::Build { root, target, dev } => {
-            let project = Project::load(&root, target, if dev { Mode::Dev } else { Mode::Prod })?;
+        Command::Build { root, target, dev, offline } => {
+            let mut project = Project::load(&root, target, if dev { Mode::Dev } else { Mode::Prod })?;
+            if offline {
+                if target != Target::SingleHtml {
+                    anyhow::bail!("--offline needs --target single-html");
+                }
+                project.config.build.offline = true;
+            }
             let result = build::build(&project).await?;
             for w in &result.warnings {
                 eprintln!("warn: {w}");
@@ -258,7 +489,32 @@ async fn run(cli: Cli) -> Result<()> {
             } else {
                 println!("→ {}", project.out_dir().display());
             }
+            if let Some(report) = &result.report {
+                let path = project.out_dir().join("build-report.json");
+                let runtime = report.inspection.runtime_urls();
+                println!(
+                    "Report: {} · {} · {} runtime URL{}",
+                    path.strip_prefix(&project.root).unwrap_or(&path).display(),
+                    report.inspection.classification,
+                    runtime,
+                    if runtime == 1 { "" } else { "s" }
+                );
+            }
             println!("Built in {} ms", result.elapsed.as_millis());
+        }
+        Command::Inspect { file, json, mut allow } => {
+            let html = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+            if let Some((config, prefixes)) = build::inspect::project_offline_allow(&file)? {
+                // stderr, so `--json` output stays parseable.
+                eprintln!("Using build.offlineAllow from {} ({} prefixes)", config.display(), prefixes.len());
+                allow.extend(prefixes);
+            }
+            let inspection = build::inspect::inspect_html_with(&html, &allow)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&inspection)?);
+            } else {
+                println!("{}", inspection.human());
+            }
         }
         Command::Start { root, port, host } => {
             let project = Project::load(&root, Target::Server, Mode::Prod)?;
@@ -431,7 +687,11 @@ async fn run(cli: Cli) -> Result<()> {
             let project = Project::load(&root, Target::Server, Mode::Prod)?;
             let (plan, warnings) = build::check(&project).await?;
             for w in &warnings {
-                eprintln!("warn: {w}");
+                if build::analyze::is_capability_summary(w) {
+                    println!("{w}");
+                } else {
+                    eprintln!("warn: {w}");
+                }
             }
             println!("Routes:");
             print_routes(&plan.routes, plan.not_found.as_ref());

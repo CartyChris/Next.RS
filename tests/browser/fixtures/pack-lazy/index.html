@@ -1,0 +1,24 @@
+<!doctype html>
+<html>
+<head><title>forge pack: lazy import()</title></head>
+<body>
+<!-- Browser smoke for forge pack's lazy chunks (mirrors tests/pack_lazy.rs): the module fills
+     #__forge_root; Load imports heavy.js and writes its result into <output id="pack-result">. -->
+<main id="__forge_root"></main>
+<script type="module">
+import { shared } from "./shared.js";
+const root = document.getElementById("__forge_root");
+root.innerHTML = `<h1>forge pack: lazy import()</h1><p>${shared}</p><button id="load" type="button">Load heavy module</button> <output id="pack-result"></output>`;
+const button = root.querySelector("#load");
+button.onclick = async () => {
+  const out = root.querySelector("#pack-result");
+  try {
+    out.textContent = (await import("./heavy.js")).run();
+  } catch (e) {
+    out.textContent = `error: ${e?.message ?? e}`;
+  }
+};
+button.dataset.ready = "1";
+</script>
+</body>
+</html>

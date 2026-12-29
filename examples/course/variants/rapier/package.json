@@ -1,0 +1,12 @@
+{
+  "name": "forge-course-rapier",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "forge build --target single-html --offline"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "0.21.0",
+    "three": "0.180.0"
+  }
+}

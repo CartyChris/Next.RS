@@ -1,0 +1,137 @@
+name: Offline demos
+
+on:
+  push:
+    branches: ['brief/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: offline-demos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  demos:
+    name: demos ${{ matrix.os }} (${{ matrix.browser }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+        browser: [chromium, webkit]
+        include:
+          - os: ubuntu-latest
+            browser: firefox
+    env:
+      FORGE_OFFLINE_BROWSERS: ${{ matrix.browser }}
+      FORGE_BROWSER_ARTIFACTS: artifacts/offline-demos-${{ matrix.os }}-${{ matrix.browser }}
+      DEMOS: ${{ github.workspace }}/demos-built
+      FORGE: ${{ github.workspace }}/target/release/forge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cargo build --locked --release
+      - name: Install the demo examples
+        run: for e in ui-showcase course ai-harness python-lab ai-studio; do npm ci --prefix "examples/$e" --no-audit --no-fund; done
+      - name: Build every demo as one offline HTML file
+        run: |
+          mkdir -p "$DEMOS"
+          build() { (cd "examples/$1" && "$FORGE" build --target single-html --offline) && cp "examples/$1/dist/index.html" "$DEMOS/$2.html"; }
+          build ui-showcase relay
+          build ai-harness ai-harness
+          build python-lab python-lab
+          # The Pyodide variant reuses python-lab's node_modules; its loader is vendored first.
+          node examples/python-lab/variants/pyodide/tools/vendor-pyodide.mjs
+          build python-lab/variants/pyodide python-lab-pyodide
+          build ai-studio ai-studio
+          build course beacon-course
+          # npm ci-s variants/babylon and variants/rapier itself, then builds and checks every variant.
+          (cd examples/course && node tools/build-variants.mjs --copy "$DEMOS")
+          tools/ci/first-human-test.sh "$FORGE" "$DEMOS"
+          # module-worker.html (single-html module worker) and pack-lazy.html (forge pack lazy import()).
+          tests/browser/fixtures/build.sh "$FORGE" "$DEMOS"
+          for f in "$DEMOS"/*.html; do echo "$(basename "$f"): $("$FORGE" inspect "$f" --json | node -e 'const r=JSON.parse(require("fs").readFileSync(0,"utf8"));console.log(r.totalBytes+" B "+r.classification)')"; done
+      - name: Install browser tools outside the repository
+        run: |
+          npm install --prefix "$RUNNER_TEMP/forge-browser-tools" --no-audit --no-fund playwright@1.62.1
+          echo "NODE_PATH=$RUNNER_TEMP/forge-browser-tools/node_modules" >> "$GITHUB_ENV"
+          node "$RUNNER_TEMP/forge-browser-tools/node_modules/playwright/cli.js" install --with-deps "${{ matrix.browser }}"
+      - name: Open each demo offline over file:// and run its smoke
+        run: node tests/browser/offline-demos.mjs "$DEMOS" "$FORGE_BROWSER_ARTIFACTS"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: offline-demos-${{ matrix.os }}-${{ matrix.browser }}
+          path: ${{ env.FORGE_BROWSER_ARTIFACTS }}
+          if-no-files-found: warn
+
+  linux-guest:
+    name: Linux guest (BusyBox) in Node 24 and Chromium
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      FORGE_BROWSER_ARTIFACTS: artifacts/linux-guest
+    steps:
+      - uses: actions/checkout@v4
+      # hashFiles() is not available in a job-level `if`, so every later step checks it.
+      - name: Skip when examples/linux-lab is not in this checkout
+        if: hashFiles('examples/linux-lab/package.json') == ''
+        run: echo "examples/linux-lab/package.json not found; skipping the Linux guest job"
+      - uses: dtolnay/rust-toolchain@stable
+        if: hashFiles('examples/linux-lab/package.json') != ''
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        if: hashFiles('examples/linux-lab/package.json') != ''
+      - uses: actions/setup-node@v4
+        if: hashFiles('examples/linux-lab/package.json') != ''
+        with:
+          node-version: 24.x
+      - name: Require Node >= 24.20 (JSPI)
+        if: hashFiles('examples/linux-lab/package.json') != ''
+        run: node -e 'const [a,b]=process.versions.node.split(".").map(Number);if(a<24||(a===24&&b<20)){console.error("Node "+process.version+" < 24.20");process.exit(1)}console.log("Node "+process.version)'
+      - run: cargo build --locked --release
+        if: hashFiles('examples/linux-lab/package.json') != ''
+      # npm ci runs postinstall (tools/prepare.mjs); `npm run build` runs prepare + forge build --offline
+      # with forge from target/release on PATH; `npm test` then also runs test/built.test.mjs on dist/.
+      - name: Install, build and test the Linux lab (real BusyBox boot in Node 24)
+        if: hashFiles('examples/linux-lab/package.json') != ''
+        working-directory: examples/linux-lab
+        run: |
+          echo "$GITHUB_WORKSPACE/target/release" >> "$GITHUB_PATH"
+          export PATH="$GITHUB_WORKSPACE/target/release:$PATH"
+          npm ci --no-audit --no-fund
+          forge linux doctor
+          npm run build
+          forge inspect dist/index.html --json > "$RUNNER_TEMP/linux-lab-inspect.json"
+          node -e 'const r=require(process.argv[1]);console.log(r.totalBytes+" B, entry "+r.entryBytes+" B, "+r.classification);if(r.classification!=="self-contained-offline")process.exit(1)' "$RUNNER_TEMP/linux-lab-inspect.json"
+          npm test
+      - name: Install browser tools outside the repository
+        if: hashFiles('examples/linux-lab/package.json') != ''
+        run: |
+          npm install --prefix "$RUNNER_TEMP/forge-browser-tools" --no-audit --no-fund playwright@1.62.1
+          echo "NODE_PATH=$RUNNER_TEMP/forge-browser-tools/node_modules" >> "$GITHUB_ENV"
+          node "$RUNNER_TEMP/forge-browser-tools/node_modules/playwright/cli.js" install --with-deps chromium
+      - name: Boot BusyBox offline in Chromium, echo a challenge, Stop
+        if: hashFiles('examples/linux-lab/package.json') != ''
+        run: node tests/browser/offline-demos.mjs --linux-lab examples/linux-lab/dist/index.html "$FORGE_BROWSER_ARTIFACTS"
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('examples/linux-lab/package.json') != ''
+        with:
+          name: linux-guest
+          path: ${{ env.FORGE_BROWSER_ARTIFACTS }}
+          if-no-files-found: warn

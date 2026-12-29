@@ -1,0 +1,11 @@
+{
+  "name": "forge-python-lab-pyodide",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "vendor": "node tools/vendor-pyodide.mjs",
+    "build": "node tools/vendor-pyodide.mjs && forge build --target single-html --offline",
+    "test": "node --experimental-vm-modules --test test/*.test.mjs",
+    "typecheck": "tsc --noEmit -p ."
+  }
+}

@@ -70,6 +70,7 @@ A look is a named set of `Theme` settings. Choose the one closest to what was as
 | `midnight` | Always dark, violet accent, large corners | dark, night, media, music, video, creative, studio |
 | `terminal` | Always dark, monospaced, square, phosphor green | terminal, console, CLI, hacker, monospace, retro, logs |
 | `arcade` | Always dark glass, electric cyan, pill-shaped controls | game, arcade, neon, playful, HUD, launcher, esports |
+| `rust-glass` | Glass panels with a narrow, lit ember edge over a barely tinted backdrop, rust-orange accent, medium corners | rust, glass, ember, copper, lit edge, illuminated, glow, developer tool |
 
 Find a look from a description without reading this table: `forge themes frosted apple glass` on the command line, the `forge_ui_themes` tool over MCP, or `findThemes("frosted apple glass")` in code. `themes` exports the whole catalog, for a theme picker in the app.
 
@@ -92,13 +93,13 @@ A section can have its own look: nest `<Theme theme="inherit" accent="rose">` ar
 
 | Prop | Values | Notes |
 |---|---|---|
-| `preset` | `"forge"`, `"liquid-glass"`, `"graphite"`, `"paper"`, `"clinic"`, `"midnight"`, `"terminal"`, `"arcade"` | A named look ([above](#looks-theme-presets)). Other props override it. |
+| `preset` | `"forge"`, `"liquid-glass"`, `"graphite"`, `"paper"`, `"clinic"`, `"midnight"`, `"terminal"`, `"arcade"`, `"rust-glass"` | A named look ([above](#looks-theme-presets)). Other props override it. |
 | `surface` | `"solid"` (default), `"glass"` | Translucent, blurred panels. |
 | `theme` | `"system"` (default), `"light"`, `"dark"`, `"inherit"` | `inherit` keeps the outer scheme, for a nested `Theme` that only changes accent or density. |
 | `accent` | `"ember"` (default), `"violet"`, `"cobalt"`, `"verdigris"`, `"gold"`, `"rose"`, `"steel"`, any CSS color, or a hue `0–360` | One hue drives the accent and gives the neutrals a faint tint. Lightness is fixed per role, so text contrast stays AA for every accent. |
 | `radius` | `"none"`, `"sm"`, `"md"` (default), `"lg"`, `"full"` | Corners of controls and panels. |
 | `density` | `"compact"`, `"comfortable"` (default), `"spacious"` | Control height and spacing. Comfortable is 40px with a mouse and 44px for touch. |
-| `tokens` | `{ font, "font-display", surface, text, radius, … }` | Sets `--forge-ui-<name>` on this `Theme`. |
+| `tokens` | `{ font, "font-display", surface, text, radius, … }` | Sets `--forge-ui-<name>` on this `Theme`. With glass, `"glass-rim"` (the inset shadow that lights each pane's edge) and `"glass-tint"` (backdrop strength, `1` = default). |
 
 `useThemeMode()` returns `[mode, setMode]` and remembers the choice in `localStorage`. All tokens are CSS variables named `--forge-ui-*` ([styles.css](../packages/forge-ui/styles.css)); use them in your own CSS (`color: var(--forge-ui-muted)`) so custom parts follow the theme.
 
@@ -176,6 +177,7 @@ Every component accepts `className` and the native props of its element.
 | `IconButton label`, `ButtonGroup label` | `label` is the accessible name. |
 | `Menu label items`, `Popover label`, `Tooltip content` | Menu items: `{ label, onSelect, href, icon, shortcut, disabled, danger }` or `{ separator: true }`. |
 | `CommandPalette open onOpenChange commands` | Pair with `useHotkey("mod+k", …)` and `useDisclosure()`. |
+| `ActionFan actions label direction="down \| up" align="end \| start"` | A "+" button that separates into labeled actions (`{ id, label, icon, onSelect }`) and fuses back. Escape and an outside click close it and focus returns to the button; hidden actions are inert; one opening runs at most one action; 44px targets; no motion with reduced motion. |
 
 **Fields**: `TextInput`, `SearchInput value onValueChange clearLabel`, `Textarea`, `Select`, `Checkbox`, `Switch`, `RadioGroup name options`, `SegmentedControl name options`, `Slider showValue`. Each takes `label` (required), `description`, `error`.
 
@@ -186,6 +188,8 @@ Use `SearchInput` for a query the page owns in state. Its native search field ta
 **Data**: `Table caption columns rows rowKey` (columns: `{ key, header, cell, sortable, sortValue, align }`), `Stat label value change trend hint`, `Avatar name src`, `Pagination page pageCount onPageChange | hrefFor`, `Breadcrumbs items`, `Tabs items label`, `Accordion items multiple`, `Image src alt width height priority placeholder`.
 
 **Games**: `Hud` over a canvas with `HudSlot position interactive panel`, and `Bar label value max tone` for health or energy.
+
+**Glass interactions**: press and drag across `Tabs` or a `SegmentedControl` and the selection lifts into a lens that follows the pointer and previews the nearest enabled option; release picks it (one `onValueChange`), Escape or a cancelled pointer keeps the current one. Semantics stay native (`tablist`/`tab`, radios in a form), with arrow keys, Home/End, right-to-left layouts and disabled options as before. `Slider` keeps its native range input and adds a decorative lens over the thumb that stretches with drag speed and settles; its value snaps to `step` and is exact at `min` and `max` (0.1 steps included). `MaterialPreview label material="clear | frosted | tinted | solid" defaultPosition` shows a draggable striped sample behind a pane of glass (arrow keys move it too), so you can see what a material blurs while its label stays sharp; blur is CSS `backdrop-filter` and the refraction at the edges is simulated with highlights, not computed. Each takes `solid` to draw opaque. Lenses do not animate with reduced motion; reduced transparency, forced colors and browsers without `backdrop-filter` get opaque lenses and panels; tabs, segments and the slider are 44px targets (`SegmentedControl size="sm"` only with a precise pointer). Relay's gallery shows them all under `rust-glass`, with a HUD settings overlay that pauses its Canvas2D scene.
 
 **Hooks and helpers**: `useDisclosure()`, `useHotkey(combo, handler)`, `useThemeMode()`, `cx(...classes)`.
 

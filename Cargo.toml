@@ -3,7 +3,7 @@ name = "nextrs"
 version = "0.3.0"
 authors = ["CartyChris <https://github.com/CartyChris>"]
 edition = "2024"
-rust-version = "1.87"
+rust-version = "1.98"
 description = "Next.RS (Forge): a Rust-native React meta-framework. In-process Rolldown bundling, embedded QuickJS SSR, single-file HTML export."
 license = "MIT"
 repository = "https://github.com/CartyChris/Next.RS"
@@ -19,7 +19,7 @@ default = ["fetch", "pack", "mimalloc"]
 fetch = ["dep:reqwest"]
 # `forge pack`: turn an HTML page or a component file into one offline HTML file
 # (npm packages for CDN URLs, HTTP for the rest).
-pack = ["fetch", "reqwest/gzip", "dep:encoding_rs", "dep:lol_html", "dep:tar", "dep:sha2", "dep:sha1", "dep:nodejs-semver"]
+pack = ["fetch", "reqwest/gzip", "dep:encoding_rs", "dep:lol_html", "dep:tar", "dep:sha1", "dep:nodejs-semver"]
 # Tests that need `npm install` in examples/ (React SSR, three.js bundle).
 e2e = []
 
@@ -39,16 +39,17 @@ lol_html = { version = "3", optional = true }
 mimalloc = { version = "0.1", optional = true }
 nodejs-semver = { version = "4", optional = true }
 notify = "8"
-oxc = { version = "=0.158.0", features = ["ast_visit", "semantic", "transformer", "codegen"] }
+oxc = { version = "=0.164.0", features = ["ast_visit", "semantic", "transformer", "codegen"] }
 percent-encoding = "2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"], optional = true }
-rolldown = "=1.3.2"
-rolldown_common = "=1.3.2"
+rolldown = "=1.6.0"
+rolldown_common = "=1.6.0"
+rolldown_utils = "=1.6.0"
 rquickjs = "0.14"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = { version = "0.10", optional = true }
-sha2 = { version = "0.10", optional = true }
+sha2 = "0.10"
 tar = { version = "0.4", default-features = false, optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "fs", "signal", "process"] }
 url = "2"

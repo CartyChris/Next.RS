@@ -9,7 +9,7 @@ Tickets, roughly in priority order. Each is sized to be one focused change with 
 3. **Source-mapped dev overlay.** The overlay shows build errors and uncaught client errors today; add source-mapped stacks and server render errors.
 4. **CSS Modules and `url()` in CSS.** Run CSS through Lightning CSS: modules, nesting, minification, and asset URLs inside stylesheets (today: plain global CSS; reference assets from JS or `public/`).
 5. **`basePath`.** Serve static builds from a sub-path (GitHub Pages project sites).
-6. **HTTP range requests** for `public/` media (video/audio seeking).
+6. ~~**HTTP range requests** for `public/` media (video/audio seeking).~~ Done: `Range` requests get `206`/`416` with `Accept-Ranges: bytes`.
 7. **Form actions / mutations.** A typed `action` export next to loaders, with progressive enhancement for `<form>` and a `Form` component in `forge:ui` that shows pending and error states.
 8. **Cookies and sessions.** `ctx.cookies` read/write helpers; an auth example.
 
@@ -63,4 +63,4 @@ multitouch controls, gamepads and adaptive resolution; Chromium/WebKit model
 coverage; client/WASM-aware reload identifiers and configured-output watch
 filtering. Browser engine tests are separate from physical iPhone verification.
 
-Compiling crate and tests, in-process Rolldown, QuickJS SSR worker pool, streaming SSR, data endpoint, API routes, server/static/single-html targets, page cache, security scan and CSP, dev server with live reload and error overlay, request cancellation, WebSocket rooms with Rust pub/sub, Web Worker and asset URL bundling, provider-agnostic AI chat and agents, automatic single-file compression, `forge:file` self-saving documents, `forge pack` for pages and component files, live single-file dev loops, the built-in `forge:ui` component library with named looks and a glass surface, server `Intl` for `en-US`, `forge mcp` / `forge docs` / `forge themes` for coding agents, `forge:n8n`, `forge run` and `forge test`, nine examples including Forge Arena, Pixel Pad, the starter and the Relay showcase, CI. See [STATUS.md](STATUS.md).
+Compiling crate and tests, in-process Rolldown, QuickJS SSR worker pool, streaming SSR, data endpoint, API routes, server/static/single-html targets, page cache, security scan and CSP, dev server with live reload and error overlay, request cancellation, WebSocket rooms with Rust pub/sub, Web Worker and asset URL bundling, provider-agnostic AI chat and agents, automatic single-file compression, `forge:file` self-saving documents, `forge pack` for pages and component files, HTTP range requests for static files, live single-file dev loops, the built-in `forge:ui` component library with named looks and a glass surface, server `Intl` for `en-US`, `forge mcp` / `forge docs` / `forge themes` for coding agents, `forge:n8n`, `forge run` and `forge test`, nine examples including Forge Arena, Pixel Pad, the starter and the Relay showcase, CI. See [STATUS.md](STATUS.md).

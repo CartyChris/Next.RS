@@ -623,3 +623,36 @@ export const POST = webhook(async ({ body, query }) => {
     );
     std::fs::remove_dir_all(root).ok();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn api_requests_expose_the_peer_address_read_only() {
+    let root = project(
+        "peer",
+        &[
+            ("app/page.js", "export const render = () => '';"),
+            (
+                "app/api/who/route.js",
+                "export function GET(request) { const before = request.remoteAddress; \
+                 try { request.remoteAddress = 'forged'; } catch {} \
+                 return { addr: request.remoteAddress, same: before === request.remoteAddress }; }",
+            ),
+        ],
+    );
+    let base = listen(&root).await;
+    let v: serde_json::Value = reqwest::Client::new()
+        .get(format!("{base}/api/who"))
+        .header("x-forwarded-for", "203.0.113.9")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["addr"], "127.0.0.1", "{v}");
+    assert_eq!(v["same"], true);
+    // In-process (no socket): no address rather than a guess.
+    let app = serve(&root).await;
+    let v: serde_json::Value = serde_json::from_str(&get(&app, "/api/who").await.body).unwrap();
+    assert_eq!(v["addr"], serde_json::Value::Null);
+    std::fs::remove_dir_all(root).ok();
+}

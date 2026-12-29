@@ -12,13 +12,14 @@
 
 pub mod dev;
 mod files;
+pub(crate) use files::mime;
 pub mod single;
 mod socket;
 
 use std::{
     collections::HashMap,
     net::SocketAddr,
-    sync::{Arc, Mutex, RwLock},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard},
     time::{Duration, Instant},
 };
 
@@ -32,6 +33,7 @@ use axum::{
 };
 use base64::Engine as _;
 use bytes::Bytes;
+use futures_util::FutureExt as _;
 use tokio::sync::broadcast;
 
 use crate::{
@@ -42,8 +44,17 @@ use crate::{
     config::Project,
     render::{self, Rendered},
     routes::{self, RouteKind},
-    runtime::{DispatchError, Limits, Pool, Shared},
+    runtime::{DispatchError, Limits, Pool, Shared, lock},
 };
+
+// A request that panicked while holding one of these must not fail every later request: each
+// value is replaced whole (never left half updated), so the one in the lock is still sound.
+fn read<T>(l: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    l.read().unwrap_or_else(PoisonError::into_inner)
+}
+fn write<T>(l: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    l.write().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// A loaded build: manifest + JS workers + page cache.
 pub struct App {
@@ -56,21 +67,14 @@ pub struct App {
 impl App {
     pub async fn new(project: Project, manifest: Manifest, server_code: Arc<str>) -> Result<Self> {
         let s = &project.config.server;
-        let limits = Limits {
-            memory_bytes: s.memory_limit_mb << 20,
-            cpu: Duration::from_millis(s.cpu_ms),
-            timeout: Duration::from_millis(s.timeout_ms),
-        };
-        let shared = Arc::new(Shared::new(
-            server_code,
-            limits,
-            project.server_env(),
-            s.allow_fetch.clone(),
-            project.mode.is_dev(),
-        ));
+        let limits = Limits::from_config(s);
+        let mut shared =
+            Shared::new(server_code, limits, project.server_env(), s.allow_fetch.clone(), project.mode.is_dev());
+        shared.configure(&project, !project.mode.is_dev())?;
+        let shared = Arc::new(shared);
         let pages = Arc::new(PageCache::new(s.page_cache_entries));
         let hook_pages = pages.clone();
-        *shared.on_invalidate.lock().unwrap() = Some(Box::new(move |key: &str| hook_pages.invalidate(key)));
+        *lock(&shared.on_invalidate) = Some(Box::new(move |key: &str| hook_pages.invalidate(key)));
         let pool = Pool::start(shared, s.worker_count()).await?;
         Ok(Self { project, manifest, pool, pages })
     }
@@ -194,8 +198,29 @@ impl PageCache {
             epoch: Default::default(),
         }
     }
+    /// The entries. After a panic mid-update they are dropped rather than trusted, and renders
+    /// that started before it are not stored: the cache only ever costs a re-render.
+    fn entries(&self) -> MutexGuard<'_, HashMap<String, CachedPage>> {
+        self.entries.lock().unwrap_or_else(|poisoned| {
+            self.epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            let mut entries = poisoned.into_inner();
+            entries.clear();
+            self.entries.clear_poison();
+            entries
+        })
+    }
+    /// Keys being refreshed. After a panic the set is cleared: at worst a page refreshes twice,
+    /// never not at all.
+    fn refreshing(&self) -> MutexGuard<'_, std::collections::HashSet<String>> {
+        self.refreshing.lock().unwrap_or_else(|poisoned| {
+            let mut keys = poisoned.into_inner();
+            keys.clear();
+            self.refreshing.clear_poison();
+            keys
+        })
+    }
     fn get(&self, key: &str) -> Option<CachedPage> {
-        self.entries.lock().unwrap().get(key).cloned()
+        self.entries().get(key).cloned()
     }
     fn epoch(&self) -> u64 {
         self.epoch.load(std::sync::atomic::Ordering::Acquire)
@@ -205,20 +230,28 @@ impl PageCache {
         if self.max == 0 {
             return;
         }
-        let mut entries = self.entries.lock().unwrap();
+        let mut entries = self.entries();
         if self.epoch() != epoch {
             return;
         }
-        if entries.len() >= self.max && !entries.contains_key(&key) {
-            if let Some(oldest) = entries.iter().min_by_key(|(_, p)| p.stored).map(|(k, _)| k.clone()) {
-                entries.remove(&oldest);
-            }
+        if entries.len() >= self.max
+            && !entries.contains_key(&key)
+            && let Some(oldest) = entries.iter().min_by_key(|(_, p)| p.stored).map(|(k, _)| k.clone())
+        {
+            entries.remove(&oldest);
         }
         entries.insert(key, page);
     }
+    /// Mark `key` as being refreshed; false if a refresh is already running.
+    fn begin_refresh(&self, key: &str) -> bool {
+        self.refreshing().insert(key.to_string())
+    }
+    fn end_refresh(&self, key: &str) {
+        self.refreshing().remove(key);
+    }
     /// `"/blog/x"` drops that path (any query, any origin), `"/blog/*"` a subtree, `"*"` everything.
     fn invalidate(&self, key: &str) {
-        let mut entries = self.entries.lock().unwrap();
+        let mut entries = self.entries();
         self.epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         if key == "*" {
             entries.clear();
@@ -231,6 +264,11 @@ impl PageCache {
             entries.retain(|k, _| key_path(k).split('?').next() != Some(key));
         }
     }
+}
+
+/// A page's `revalidate` seconds (positive, maybe huge or infinite), clamped like cache TTLs.
+fn page_ttl(secs: f64) -> Duration {
+    Duration::try_from_secs_f64(secs).map_or(crate::runtime::MAX_TTL, |d| d.min(crate::runtime::MAX_TTL))
 }
 
 /// A cached page's key: path and query, then a NUL (which a URI can't contain), then the
@@ -280,7 +318,7 @@ impl Server {
 
     pub fn set_app(&self, app: App) {
         let id = app.manifest.build_id.clone();
-        let old = std::mem::replace(&mut *self.inner.current.write().unwrap(), Current::Ready(Arc::new(app)));
+        let old = std::mem::replace(&mut *write(&self.inner.current), Current::Ready(Arc::new(app)));
         if let Current::Ready(old) = old {
             // Sockets hold the old code; clients reconnect to the new build.
             old.pool.shared.sockets.close_all(None, 1012, "server reloaded");
@@ -289,19 +327,19 @@ impl Server {
     }
 
     fn close_sockets(&self) {
-        if let Current::Ready(app) = &*self.inner.current.read().unwrap() {
+        if let Current::Ready(app) = &*read(&self.inner.current) {
             app.pool.shared.sockets.close_all(None, 1001, "server shutting down");
         }
     }
 
     pub fn set_error(&self, message: String) {
         let id = format!("error-{}", crate::build::bundle::content_hash(message.as_bytes()));
-        *self.inner.current.write().unwrap() = Current::Failed(message.into());
+        *write(&self.inner.current) = Current::Failed(message.into());
         self.announce(id);
     }
 
     pub fn build_id(&self) -> String {
-        self.inner.build_id.lock().unwrap().clone()
+        lock(&self.inner.build_id).clone()
     }
 
     pub(crate) fn subscribe(&self) -> Option<broadcast::Receiver<String>> {
@@ -309,7 +347,7 @@ impl Server {
     }
 
     fn announce(&self, id: String) {
-        *self.inner.build_id.lock().unwrap() = id.clone();
+        *lock(&self.inner.build_id) = id.clone();
         if let Some(tx) = &self.inner.live {
             let _ = tx.send(id);
         }
@@ -330,9 +368,16 @@ impl Server {
             shutdown_signal().await;
             me.close_sockets();
         };
-        axum::serve(listener, self.router()).with_graceful_shutdown(shutdown).await?;
+        axum::serve(listener, self.router().into_make_service_with_connect_info::<SocketAddr>())
+            .with_graceful_shutdown(shutdown)
+            .await?;
         Ok(())
     }
+}
+
+/// The TCP peer's IP, when the server was started with connect info (never a forwarded header).
+pub(crate) fn peer_address(parts: &axum::http::request::Parts) -> Option<String> {
+    parts.extensions.get::<axum::extract::ConnectInfo<SocketAddr>>().map(|c| c.0.ip().to_canonical().to_string())
 }
 
 async fn shutdown_signal() {
@@ -356,8 +401,15 @@ async fn handle(State(server): State<Server>, req: Request) -> Response {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     let log = server.inner.live.is_some()
-        || matches!(&*server.inner.current.read().unwrap(), Current::Ready(app) if app.project.config.server.access_log);
-    let mut response = route(server, req).await;
+        || matches!(&*read(&server.inner.current), Current::Ready(app) if app.project.config.server.access_log);
+    // A panic in one request answers that request 500; without this hyper drops the connection.
+    let mut response = match std::panic::AssertUnwindSafe(route(server, req)).catch_unwind().await {
+        Ok(response) => response,
+        Err(_) => {
+            eprintln!("[forge] {method} {path}: the request handler panicked");
+            text(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
+        }
+    };
     let elapsed = started.elapsed();
     if let Ok(v) = HeaderValue::from_str(&format!("app;dur={:.1}", elapsed.as_secs_f64() * 1000.0)) {
         response.headers_mut().insert("server-timing", v);
@@ -383,11 +435,13 @@ async fn route(server: Server, req: Request) -> Response {
     let dev = server.inner.live.is_some();
     match path.as_str() {
         "/health/live" => return text(StatusCode::OK, "ok"),
+        #[cfg(test)]
+        "/_forge/test-panic" => panic!("a request handler panicked (test)"),
         "/_forge/live" if dev => return dev::live_events(&server),
         "/_forge/live.js" if dev => return dev::live_script(),
         _ => {}
     }
-    let app = match &*server.inner.current.read().unwrap() {
+    let app = match &*read(&server.inner.current) {
         Current::Ready(app) => app.clone(),
         Current::Starting => return text(StatusCode::SERVICE_UNAVAILABLE, "starting"),
         Current::Failed(msg) => {
@@ -420,10 +474,11 @@ async fn route(server: Server, req: Request) -> Response {
     }
     let method = req.method().clone();
     let last = path.rsplit('/').next().unwrap_or_default();
-    if last.contains('.') && matches!(method, Method::GET | Method::HEAD) {
-        if let Some(resp) = files::serve_public(&app.project.public_dir(), &path, req.headers()).await {
-            return resp;
-        }
+    if last.contains('.')
+        && matches!(method, Method::GET | Method::HEAD)
+        && let Some(resp) = files::serve_public(&app.project.public_dir(), &path, req.headers()).await
+    {
+        return resp;
     }
     if path == "/_forge/data" {
         return data(&app, req.into_parts().0).await;
@@ -556,6 +611,7 @@ async fn render_page(
         headers: &headers,
         nonce: &nonce,
         stream,
+        remote_address: None,
     };
     let opts = render::PageOptions { nonce: Some(&nonce), live_reload: dev };
     match render::page(&app.pool, &app.manifest, &request, &opts).await {
@@ -580,27 +636,25 @@ async fn page(app: &Arc<App>, route: &RouteEntry, params: routes::Params, req: P
     let shared = route.revalidate.is_some();
     let cacheable = shared && !dev;
     let render_headers = if shared { shared_page_headers(&req.headers) } else { req.headers.clone() };
-    if cacheable {
-        if let Some(hit) = app.pages.get(&key) {
-            if hit.stored.elapsed() > hit.ttl {
-                refresh_in_background(
-                    app.clone(),
-                    route.clone(),
-                    params.clone(),
-                    render_headers,
-                    req.uri.clone(),
-                    key.clone(),
-                );
-            }
-            let fresh = nonce();
-            let mut r = html_response(
-                StatusCode::from_u16(hit.status).unwrap_or(StatusCode::OK),
-                Body::from(hit.body(&fresh)),
-                hit.csp(&fresh).as_deref(),
+    if cacheable && let Some(hit) = app.pages.get(&key) {
+        if hit.stored.elapsed() > hit.ttl {
+            refresh_in_background(
+                app.clone(),
+                route.clone(),
+                params.clone(),
+                render_headers,
+                req.uri.clone(),
+                key.clone(),
             );
-            r.headers_mut().insert("x-forge-cache", HeaderValue::from_static("HIT"));
-            return r;
         }
+        let fresh = nonce();
+        let mut r = html_response(
+            StatusCode::from_u16(hit.status).unwrap_or(StatusCode::OK),
+            Body::from(hit.body(&fresh)),
+            hit.csp(&fresh).as_deref(),
+        );
+        r.headers_mut().insert("x-forge-cache", HeaderValue::from_static("HIT"));
+        return r;
     }
     let stream = route.streaming && !cacheable && !is_bot(&req.headers);
     let epoch = app.pages.epoch();
@@ -612,7 +666,7 @@ async fn page(app: &Arc<App>, route: &RouteEntry, params: routes::Params, req: P
                 let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
                     return text(StatusCode::INTERNAL_SERVER_ERROR, "render failed");
                 };
-                let ttl = Duration::from_secs_f64(route.revalidate.unwrap_or(0.0));
+                let ttl = page_ttl(route.revalidate.unwrap_or(0.0));
                 app.pages.put(key, CachedPage::new(200, &bytes, csp.as_deref(), &nonce, ttl), epoch);
                 let mut r = html_response(status, Body::from(bytes), csp.as_deref());
                 r.headers_mut().insert("x-forge-cache", HeaderValue::from_static("MISS"));
@@ -632,20 +686,26 @@ fn refresh_in_background(
     uri: Uri,
     key: String,
 ) {
-    if !app.pages.refreshing.lock().unwrap().insert(key.clone()) {
+    if !app.pages.begin_refresh(&key) {
         return;
     }
+    // Ends the refresh even if the render panics, so the page is not stuck on its stale copy.
+    struct Refreshing(Arc<App>, String);
+    impl Drop for Refreshing {
+        fn drop(&mut self) {
+            self.0.pages.end_refresh(&self.1);
+        }
+    }
     tokio::spawn(async move {
+        let _refreshing = Refreshing(app.clone(), key.clone());
         let epoch = app.pages.epoch();
         if let Ok(PageOut::Html { status: StatusCode::OK, body, csp, nonce }) =
             render_page(&app, &route.id, &params, &uri, &headers, false, false).await
+            && let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await
         {
-            if let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await {
-                let ttl = Duration::from_secs_f64(route.revalidate.unwrap_or(0.0));
-                app.pages.put(key.clone(), CachedPage::new(200, &bytes, csp.as_deref(), &nonce, ttl), epoch);
-            }
+            let ttl = page_ttl(route.revalidate.unwrap_or(0.0));
+            app.pages.put(key, CachedPage::new(200, &bytes, csp.as_deref(), &nonce, ttl), epoch);
         }
-        app.pages.refreshing.lock().unwrap().remove(&key);
     });
 }
 
@@ -727,6 +787,7 @@ async fn data(app: &Arc<App>, req: Parts) -> Response {
         headers: &headers,
         nonce: "",
         stream: false,
+        remote_address: None,
     };
     let dev = app.project.mode.is_dev();
     let reply = match app.pool.dispatch(serde_json::to_string(&request).unwrap(), None).await {
@@ -776,9 +837,10 @@ async fn api(app: &Arc<App>, route: &RouteEntry, params: routes::Params, req: Re
         headers: &headers,
         nonce: "",
         stream: false,
+        remote_address: peer_address(&parts),
     };
     // Socket routes are rooms: their HTTP requests run on the room's worker too.
-    let worker = route.socket.then(|| app.pool.socket_worker(&pathname));
+    let worker = route.socket.then(|| app.pool.socket_worker(&routes::pin_key(&pathname)));
     match app.pool.dispatch_on(worker, serde_json::to_string(&request).unwrap(), body).await {
         Ok(reply) => raw_response(
             StatusCode::from_u16(reply.head.status).unwrap_or(StatusCode::OK),
@@ -895,6 +957,115 @@ mod tests {
         c.invalidate("/blog/*");
         assert!(c.get(&key("/blog", "example.com", None)).is_none());
         assert!(c.get(&key("/blogger", "example.com", None)).is_some());
+    }
+
+    /// Poison `m` the way a panicking request would: panic on another thread while holding it.
+    fn poison<T: Send>(m: &Mutex<T>) {
+        std::thread::scope(|s| {
+            let _ = s
+                .spawn(|| {
+                    let _held = m.lock().unwrap();
+                    panic!("poison for the test");
+                })
+                .join();
+        });
+        assert!(m.is_poisoned());
+    }
+
+    #[test]
+    fn a_poisoned_page_cache_is_emptied_not_served() {
+        let c = PageCache::new(4);
+        c.put("/a".into(), page("a"), c.epoch());
+        let before = c.epoch();
+        poison(&c.entries);
+        assert!(c.get("/a").is_none(), "a page cached before the panic is dropped, not served");
+        assert!(!c.entries.is_poisoned());
+        assert_ne!(c.epoch(), before, "a render that started before the panic is not stored");
+        c.put("/a".into(), page("b"), before);
+        assert!(c.get("/a").is_none());
+        c.put("/a".into(), page("b"), c.epoch());
+        assert!(c.get("/a").is_some(), "the cache works again");
+        c.invalidate("*");
+
+        assert!(c.begin_refresh("/a"));
+        poison(&c.refreshing);
+        assert!(c.begin_refresh("/a"), "a refresh left marked by a panic does not block the page forever");
+        assert!(!c.begin_refresh("/a"));
+        c.end_refresh("/a");
+        assert!(c.begin_refresh("/a"));
+    }
+
+    #[test]
+    fn huge_revalidate_ttls_are_clamped() {
+        assert_eq!(page_ttl(1.5), Duration::from_millis(1500));
+        assert_eq!(page_ttl(1e20), crate::runtime::MAX_TTL);
+        assert_eq!(page_ttl(f64::INFINITY), crate::runtime::MAX_TTL);
+    }
+
+    fn get(uri: &str) -> Request {
+        Request::builder().uri(uri).header(header::HOST, "localhost").body(Body::empty()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_poisoned_server_lock_still_answers() {
+        use tower::ServiceExt;
+        let server = Server::new(false);
+        let s = server.clone();
+        let _ = std::thread::spawn(move || {
+            let _current = s.inner.current.write().unwrap();
+            let _id = s.inner.build_id.lock().unwrap();
+            panic!("poison for the test");
+        })
+        .join();
+        assert!(server.inner.current.is_poisoned() && server.inner.build_id.is_poisoned());
+        let res = server.router().oneshot(get("/health/live")).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let res = server.router().oneshot(get("/")).await.unwrap();
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE, "still starting");
+        server.set_error("boom".into());
+        assert!(server.build_id().starts_with("error-"));
+        let res = server.router().oneshot(get("/health/ready")).await.unwrap();
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        server.close_sockets();
+    }
+
+    /// One HTTP/1.1 exchange on `stream`: the response head and body, or what came before EOF.
+    async fn exchange(stream: &mut tokio::net::TcpStream, path: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        stream.write_all(format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let text = String::from_utf8_lossy(&buf).to_string();
+            if let Some(end) = text.find("\r\n\r\n") {
+                let len = text[..end]
+                    .lines()
+                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().to_string()))
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(0);
+                if buf.len() >= end + 4 + len {
+                    return text;
+                }
+            }
+            match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut chunk)).await {
+                Ok(Ok(n)) if n > 0 => buf.extend_from_slice(&chunk[..n]),
+                _ => return String::from_utf8_lossy(&buf).to_string(),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_panicking_handler_answers_500_and_keeps_the_connection() {
+        let server = Server::new(false);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let s = server.clone();
+        tokio::spawn(async move { s.serve_on(listener).await });
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let first = exchange(&mut stream, "/_forge/test-panic").await;
+        assert!(first.starts_with("HTTP/1.1 500"), "a panic dropped the connection without a response: {first:?}");
+        let second = exchange(&mut stream, "/health/live").await;
+        assert!(second.starts_with("HTTP/1.1 200") && second.ends_with("ok"), "{second:?}");
     }
 
     #[test]

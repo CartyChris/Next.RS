@@ -69,6 +69,20 @@ pub const TEMPLATES: &[(&str, &str, Files)] = &[
         files!("three-game": "package.json", "forge.config.json", "app/game.css", "app/orb.frag", "app/orb.vert", "app/page.js"),
     ),
     (
+        "course",
+        "3D course game: seeded levels, deterministic sim, save/resume, three.js WebGPU/WebGL2 or Canvas2D, single HTML",
+        // The default game only: variants/ (Babylon, Rapier, Canvas2D builds with their own
+        // package.json) lives in the repo example, so `npm ci` here installs three.js alone.
+        files!("course": "README.md", "package.json", "package-lock.json", "forge.config.json", "app/page.js", "app/course.css",
+            "app/_course/scene.js", "app/_course/course.js", "app/_course/sim.js", "app/_course/save.js", "app/_course/camera.js",
+            "app/_course/runner.js", "app/_course/renderers.js", "app/_course/render-iso.js", "app/_course/render-three.js",
+            "app/_course/shell.js", "app/_course/engines.js", "app/_course/physics.js", "app/_course/pick.js",
+            "app/_course/glb.js", "tools/make-beacon-glb.mjs",
+            "test/scene.test.mjs", "test/course.test.mjs", "test/sim.test.mjs", "test/save.test.mjs", "test/camera.test.mjs",
+            "test/renderers.test.mjs", "test/runner.test.mjs", "test/engines.test.mjs", "test/physics.test.mjs",
+            "test/glb.test.mjs"),
+    ),
+    (
         "models",
         "Rust/WASM procedural 3D models, WebGPU/WebGL2 viewer, GLB export, offline single HTML",
         model_files!(
@@ -123,7 +137,38 @@ pub const TEMPLATES: &[(&str, &str, Files)] = &[
             "app/_game/sim.ts", "app/_game/brain.ts", "app/_game/room.ts", "app/_game/commentary.ts", "app/_game/registry.ts", "app/_game/client.ts",
             "app/_game/view.ts", "app/_game/preview.ts", "app/_game/evolve.worker.ts", "app/_game/floor.frag", "app/_game/floor.vert"),
     ),
+    (
+        "ai-harness",
+        "offline AI harness: ONNX document router in a worker, redaction, hosted-provider adapters, single HTML",
+        files!("ai-harness": "README.md", "package.json", "package-lock.json", "forge.config.json", "tsconfig.json",
+            "app/page.tsx", "app/layout.tsx", "app/harness.css", "app/router.worker.ts", "app/sample.md",
+            "app/_harness/connected.tsx", "app/_harness/preprocess.d.ts", "app/_harness/preprocess.js",
+            "app/_harness/protocol.ts", "app/_harness/redact.d.ts", "app/_harness/redact.js",
+            "app/_harness/router-core.d.ts", "app/_harness/router-core.js", "app/_harness/start-router.ts",
+            "model/MODEL_LICENSE", "model/labels.json", "model/model-manifest.json", "model/preprocess.json",
+            "model/vectors.json", "model/vocab.json",
+            "test/built.test.mjs", "test/parity.test.mjs", "test/preprocess.test.mjs", "test/redact.test.mjs",
+            "tools/data.jsonl", "tools/test_train.py", "tools/train.py"),
+    ),
+    (
+        "linux",
+        "Linux guest (unkernel, aarch64 BusyBox) in one offline HTML file: terminal, files, Rust-checked levels",
+        files!("linux-lab": "README.md", "LICENSES.md", "SOURCES.md", "package.json", "package-lock.json",
+            "forge.config.json", "tsconfig.json", "linux.lock.json", "app/page.tsx", "app/layout.tsx", "app/lab.css",
+            "app/linux.worker.ts", "app/_linux/blockdev.ts", "app/_linux/console.ts", "app/_linux/kernel-host.ts",
+            "app/_linux/level.ts", "app/_linux/payload.ts", "app/_linux/protocol.ts", "app/_linux/session.ts",
+            "rust/levelcheck/.gitignore", "rust/levelcheck/Cargo.toml", "rust/levelcheck/Cargo.lock",
+            "rust/levelcheck/src/lib.rs", "test/blockdev.test.mjs", "test/boot.test.mjs", "test/built.test.mjs",
+            "test/console.test.mjs", "test/level.test.mjs", "test/node24.mjs", "test/protocol.test.mjs",
+            "test/session.test.mjs", "tools/boot-node.mjs", "tools/prepare.mjs"),
+    ),
 ];
+
+type Binary = &'static [(&'static str, &'static [u8])];
+
+/// Binary files per template, embedded with `include_bytes!` and written byte-exact.
+pub const BINARY_FILES: &[(&str, Binary)] =
+    &[("ai-harness", &[("model/model.onnx", include_bytes!("../examples/ai-harness/model/model.onnx"))])];
 
 const GITIGNORE: &str = "node_modules\n.forge\ndist\ntarget\n.env\n";
 
@@ -144,6 +189,9 @@ pub fn next_commands(template: &str) -> &'static [&'static str] {
             &["rustup target add wasm32-unknown-unknown", "npm ci", "forge dev"]
         }
         "native" => &["npm ci", "npm run desktop:dev"],
+        "course" => &["npm ci", "npm test", "forge dev"],
+        "ai-harness" => &["npm ci", "npm test", "forge build --target single-html --offline"],
+        "linux" => &["npm ci", "forge linux doctor", "npm test", "npm run build"],
         _ => &["npm install", "forge dev"],
     }
 }
@@ -160,6 +208,13 @@ pub fn create(dir: &Path, template: &str) -> Result<()> {
         let path = dir.join(rel);
         std::fs::create_dir_all(path.parent().unwrap())?;
         std::fs::write(&path, contents).with_context(|| format!("writing {}", path.display()))?;
+    }
+    for (_, binaries) in BINARY_FILES.iter().filter(|(name, _)| *name == template) {
+        for (rel, bytes) in binaries.iter() {
+            let path = dir.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            std::fs::write(&path, bytes).with_context(|| format!("writing {}", path.display()))?;
+        }
     }
     std::fs::write(dir.join(".gitignore"), GITIGNORE)?;
     std::fs::write(dir.join("AGENTS.md"), AGENT_GUIDE)?;

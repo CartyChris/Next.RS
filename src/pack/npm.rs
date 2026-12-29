@@ -126,10 +126,10 @@ impl Registry {
             return Ok(v.clone());
         }
         let parsed = Range::parse(range).map_err(|e| anyhow!("{name}@{range}: unsupported version range ({e})"))?;
-        if let Some(latest) = p.dist_tags.get("latest").and_then(|v| Version::parse(v).ok()) {
-            if parsed.satisfies(&latest) {
-                return Ok(p.versions[&latest.to_string()].clone());
-            }
+        if let Some(latest) = p.dist_tags.get("latest").and_then(|v| Version::parse(v).ok())
+            && parsed.satisfies(&latest)
+        {
+            return Ok(p.versions[&latest.to_string()].clone());
         }
         let mut versions: Vec<Version> = p.versions.keys().filter_map(|v| Version::parse(v).ok()).collect();
         versions.sort();
@@ -140,10 +140,10 @@ impl Registry {
 
     async fn tarball(&self, name: &str, m: &Manifest) -> Result<Vec<u8>> {
         let file = self.cache.join("tarballs").join(format!("{}-{}.tgz", name.replace('/', "%2f"), m.version));
-        if let Ok(bytes) = std::fs::read(&file) {
-            if verify(&bytes, &m.dist).is_ok() {
-                return Ok(bytes);
-            }
+        if let Ok(bytes) = std::fs::read(&file)
+            && verify(&bytes, &m.dist).is_ok()
+        {
+            return Ok(bytes);
         }
         if self.offline {
             bail!("{name}@{}: not in the package cache (offline)", m.version);
