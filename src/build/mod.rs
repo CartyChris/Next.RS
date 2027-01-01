@@ -9,6 +9,7 @@
 pub mod analyze;
 pub mod bundle;
 pub mod chunks;
+pub mod css;
 pub mod generated;
 pub mod html;
 pub mod inspect;

@@ -471,6 +471,7 @@ forge build --target single-html   # dist/index.html: one self-contained file
 | Assets | hashed files | hashed files | data URLs |
 
 Single-html details:
+- `forge dev --lan` (also on `forge start` and `forge pack --watch`) serves phones on the same Wi-Fi and prints the address as a QR code to scan; saves live-reload there too. It listens on every interface, so anyone on that network can open the app.
 - `forge dev --target single-html` develops against the real artifact: every save rebuilds the single file (uncompressed, unminified), `/` serves it with live reload, and build errors show in the page. Hash routing, embedded loader data and inlined assets behave exactly as in the shipped file.
 - The `/` route is prerendered into the file, so content shows before the script runs.
 - The script is compressed automatically once it is over 16 kB (`"build": { "compress": "auto" }`, the default; `true` / `false` force it). It is deflated and stored as base-122 text (7 bits per byte, against base64's 6), then inflated with `DecompressionStream` and imported as the same ES module. The examples' files come out 64–71% smaller: React 235 → 85 kB, three.js game 504 → 145 kB, Forge Arena 802 → 257 kB.
@@ -657,7 +658,7 @@ Types are written to `.forge/types/` (`forge.d.ts`, `forge-ui.d.ts` and configur
 
 ## Assets and CSS
 
-- `import "./styles.css"`: global CSS, bundled into one stylesheet in import order.
+- `import "./styles.css"`: global CSS, bundled into one stylesheet in import order. Production builds drop its comments and insignificant whitespace (never a value or selector); `build.minify: false` or `removeWhitespace: false` keeps the source text, and `/*! … */` comments stay unless `legalComments` is `"none"`.
 - `import url from "./logo.png"`: images, audio, video, fonts, `.glb/.gltf/.hdr/.ktx2`, `.wasm`, `.onnx`, `.gguf`, `.safetensors` become a hashed URL (single-html: a data URL).
 - `import src from "./shader.frag"`: `.glsl .vert .frag .wgsl .txt .md .csv .prompt` become strings.
 - `.json` imports are parsed objects.

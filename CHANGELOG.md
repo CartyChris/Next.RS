@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Server start: the prelude and server bundle are compiled once and every JS worker loads that bytecode, instead of each parsing its own copy; a worker rebuilt after a crash skips the parse too. Relay on 4 workers: CPU to ready 150 → 45 ms, resident memory 65 → 51 MB. (With `security.allowEval` workers still evaluate the source.)
+- Production builds minify CSS: comments and insignificant whitespace go, values and selectors are never rewritten (Relay 81.3 → 67.7 kB before the gallery additions below). Follows `build.minify` / `removeWhitespace`; `/*! */` follows `legalComments`.
+- `--lan` on `forge dev`, `forge start` and `forge pack --watch`: serve phones on the same network and print the address as a QR code. Servers on `0.0.0.0` now print addresses that can be opened.
+- Forge UI `Table`: a table wider than its box fades at the edge that has more columns (where CSS scroll timelines exist).
+- Relay: a sticky jump bar for the gallery's sections, and a one-row navigation with a slimmer top bar on phones.
 - Module workers in single HTML: `new Worker(new URL(...), { type: "module" })` whose code has top-level `await` or an `import()` of its own code becomes a module worker started from a page-made `blob:` URL, with its own lazy chunks (evaluated on first `import()`), carried inside the integrity-checked page chunk that starts it. Every other worker stays a classic Blob worker (examples' output unchanged). `forge inspect` counts both kinds.
 - Rolldown 1.6.0 and oxc 0.164 (from 1.3.2 / 0.158): single files come out slightly smaller (vanilla 10,264 → 10,229 B, Babylon client 747.0 → 733.4 kB gzip); building from source now needs Rust 1.98 (`forge doctor` checks it). Split builds keep strict execution order, since 1.6.0 still reorders shared runtime helpers.
 - Server: a panic in one request answers 500 and no longer poisons shared locks or drops the connection; a huge `revalidate` is clamped. Runtime entry points (`__forge_dispatch`, `__forge_abort`, `__forge_socket`) are no longer globals. The server prelude no longer uses patchable built-ins on paths that carry request data; `Promise.prototype.then`, its `constructor` and `Promise[Symbol.species]` are locked. `forge check` prints the capabilities summary as a note and warns only on undeclared families.

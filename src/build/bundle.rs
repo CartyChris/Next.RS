@@ -359,7 +359,13 @@ pub async fn bundle(spec: BundleSpec) -> Result<Bundle> {
             if let Some(css) = state.css.get(id)
                 && seen.insert(id.clone())
             {
-                out.css.push_str(&format!("/* {} */\n{}\n", relative(&spec.root, id), css.trim_end()));
+                if spec.minify.whitespace() {
+                    let keep_legal = spec.rolldown.legal_comments != Some(LegalComments::None);
+                    out.css.push_str(&super::css::minify(css, keep_legal));
+                    out.css.push('\n');
+                } else {
+                    out.css.push_str(&format!("/* {} */\n{}\n", relative(&spec.root, id), css.trim_end()));
+                }
             }
         }
     }

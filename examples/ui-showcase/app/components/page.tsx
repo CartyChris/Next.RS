@@ -7,8 +7,8 @@ import {
   Spinner, Stack, Stat, Switch, Table, Text, TextInput, Textarea, Theme, Toaster, Tooltip, getTheme, themes, toast,
   useDisclosure, type Column, type Density, type Radius,
 } from "forge:ui";
-import { useSearchParams } from "forge:navigation";
-import { useEffect, useState } from "react";
+import { href, navigate, useSearchParams } from "forge:navigation";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import anvil from "../_assets/anvil.svg";
 import { GlassLab } from "../_lib/glass-lab";
 import { useRelay } from "../_lib/relay-context";
@@ -51,6 +51,57 @@ function Section({ id, children }: { id: string; children: React.ReactNode }) {
       <CardHeader><CardTitle id={`section-${id}-title`}>{title}</CardTitle></CardHeader>
       <CardContent><Stack>{children}</Stack></CardContent>
     </Card>
+  );
+}
+
+/** Scrolls a section to the top of the page and moves focus there, as a deep link does. */
+function reveal(id: string) {
+  const el = document.getElementById(`section-${id}`);
+  el?.scrollIntoView({ block: "start" });
+  el?.focus({ preventScroll: true });
+}
+
+/** Every section one tap away. It stays at the top while the page scrolls and marks where you are. */
+function JumpBar() {
+  const bar = useRef<HTMLElement>(null);
+  const [current, setCurrent] = useState<string>(sections[0].id);
+  useEffect(() => {
+    // The current section is the last one to start above a line a third of the way down the
+    // screen: one read per frame, only while scrolling.
+    const found = sections.flatMap(({ id }) => document.getElementById(`section-${id}`) ?? []);
+    let frame = 0;
+    const read = () => {
+      frame = 0;
+      const started = found.filter((el) => el.getBoundingClientRect().top <= innerHeight * 0.34);
+      setCurrent((started.at(-1) ?? found[0]).id.replace("section-", ""));
+    };
+    const schedule = () => { frame ||= requestAnimationFrame(read); };
+    schedule();
+    addEventListener("scroll", schedule, { passive: true });
+    addEventListener("resize", schedule);
+    return () => {
+      cancelAnimationFrame(frame);
+      removeEventListener("scroll", schedule);
+      removeEventListener("resize", schedule);
+    };
+  }, []);
+  useEffect(() => {
+    // Keep the current link in view without moving the page.
+    const link = bar.current?.querySelector<HTMLElement>("[aria-current]");
+    if (bar.current && link) bar.current.scrollLeft = link.offsetLeft - (bar.current.clientWidth - link.offsetWidth) / 2;
+  }, [current]);
+  const open = (id: string) => (event: MouseEvent) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    void navigate(`/components?c=${id}`, { scroll: false, replace: true });
+    reveal(id);
+  };
+  return (
+    <nav ref={bar} className="relay-jump" aria-label="Gallery sections">
+      {sections.map(({ id, title }) => (
+        <a key={id} href={href(`/components?c=${id}`)} aria-current={id === current ? "true" : undefined} onClick={open(id)}>{title}</a>
+      ))}
+    </nav>
   );
 }
 
@@ -97,11 +148,7 @@ export default function Gallery() {
   useEffect(() => {
     if (!target) return;
     // After the router's own scroll handling.
-    const frame = requestAnimationFrame(() => {
-      const el = document.getElementById(`section-${target}`);
-      el?.scrollIntoView({ block: "start" });
-      el?.focus({ preventScroll: true });
-    });
+    const frame = requestAnimationFrame(() => reveal(target));
     return () => cancelAnimationFrame(frame);
   }, [target]);
   const base = getTheme(look)?.settings ?? {};
@@ -137,6 +184,8 @@ export default function Gallery() {
                 } },
               ]} />}
             />
+
+            <JumpBar />
 
             <Section id="theme">
               <Select label="Look" description={getTheme(look)?.description} value={look} onChange={(event) => {

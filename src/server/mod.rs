@@ -12,6 +12,7 @@
 
 pub mod dev;
 mod files;
+pub mod lan;
 pub(crate) use files::mime;
 pub mod single;
 mod socket;

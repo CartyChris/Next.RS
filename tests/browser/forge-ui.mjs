@@ -321,6 +321,28 @@ async function checkServiceSearch(page, audit) {
   await focusIs(search, "the search input after Escape");
 }
 
+/** The gallery's jump bar: a tap reveals and focuses the section below the bar and marks it. */
+async function checkJumpBar(page) {
+  const bar = page.getByRole("navigation", { name: "Gallery sections" });
+  const current = () => bar.locator("[aria-current]").textContent();
+  const becomes = async (title, when) => {
+    for (let i = 0; i < 40 && await current() !== title; i++) await delay(50);
+    assert.equal(await current(), title, when);
+  };
+  for (const [title, id] of [["Status and data", "status"], ["Actions", "actions"]]) {
+    await bar.getByRole("link", { name: title, exact: true }).click();
+    await becomes(title, `after opening ${title}`);
+    const at = await page.evaluate((id) => ({
+      focused: document.activeElement?.id === `section-${id}`,
+      gap: document.getElementById(`section-${id}`).getBoundingClientRect().top - document.querySelector(".relay-jump").getBoundingClientRect().bottom,
+    }), id);
+    assert.ok(at.focused, `${title} has focus`);
+    assert.ok(at.gap >= 0, `${title} starts below the bar: ${at.gap}px`);
+  }
+  await page.evaluate(() => scrollTo(0, 0));
+  await becomes("Theme", "back at the top");
+}
+
 async function checkGallery(page, target, audit) {
   const navigation = page.getByRole("navigation", { name: "Workspace" });
   await navigation.getByRole("link", { name: "Component gallery" }).click();
@@ -329,6 +351,7 @@ async function checkGallery(page, target, audit) {
   assert.equal(await page.title(), "Component gallery · Relay");
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   assert.ok(overflow <= 1, `gallery overflows a 320px viewport by ${overflow}px`);
+  await checkJumpBar(page);
 
   // Theme engine: every accent, in both schemes, keeps AA contrast on solid and soft buttons.
   const playground = page.locator("#playground");

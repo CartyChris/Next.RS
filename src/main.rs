@@ -46,6 +46,10 @@ enum Command {
         port: Option<u16>,
         #[arg(long)]
         host: Option<String>,
+        /// Also serve phones and tablets on this network: listens on every interface and prints
+        /// the address as a QR code. Anyone on the network can open it.
+        #[arg(long, conflicts_with = "host")]
+        lan: bool,
         /// server (SSR, default) | single-html (serve the real single file, rebuilt on save)
         #[arg(long, short, default_value = "server")]
         target: Target,
@@ -84,6 +88,10 @@ enum Command {
         port: Option<u16>,
         #[arg(long)]
         host: Option<String>,
+        /// Also serve phones and tablets on this network: listens on every interface and prints
+        /// the address as a QR code. Anyone on the network can open it.
+        #[arg(long, conflicts_with = "host")]
+        lan: bool,
     },
     /// Validate routes, compile configured Rust/WASM and scan both bundles without deployable output.
     Check {
@@ -178,6 +186,10 @@ enum Command {
         /// Port for --watch (default 3000).
         #[arg(long, short)]
         port: Option<u16>,
+        /// With --watch: also serve phones and tablets on this network: listens on every interface and prints
+        /// the address as a QR code. Anyone on the network can open it.
+        #[arg(long, requires = "watch")]
+        lan: bool,
     },
     /// What this machine needs per feature (node, wasm target, Playwright, Tauri...), each with
     /// the exact fix; inside a project, also checks forge.config.json against --target. Exits 0.
@@ -381,6 +393,11 @@ fn addr(project: &Project, host: Option<String>, port: Option<u16>) -> Result<So
         .with_context(|| format!("invalid address {host}:{port}"))
 }
 
+/// `--lan` is `--host 0.0.0.0` plus the QR code.
+fn every_interface(lan: bool) -> Option<String> {
+    lan.then(|| "0.0.0.0".to_string())
+}
+
 fn print_routes(routes: &[RouteEntry], not_found: Option<&RouteEntry>) {
     for r in routes.iter().chain(not_found) {
         let pattern = if r.pattern.is_empty() { "(not found)" } else { &r.pattern };
@@ -442,13 +459,14 @@ async fn run(cli: Cli) -> Result<()> {
                 println!("  {command}");
             }
         }
-        Command::Dev { root, port, host, target } => {
+        Command::Dev { root, port, host, lan, target } => {
+            let host = every_interface(lan).or(host);
             let project = Project::load(&root, Target::Server, Mode::Dev)?;
             match target {
                 Target::SingleHtml => {
-                    server::single::run_project(project.root.clone(), addr(&project, host, port)?).await?
+                    server::single::run_project(project.root.clone(), addr(&project, host, port)?, lan).await?
                 }
-                Target::Server => server::dev::run(project.root.clone(), addr(&project, host, port)?).await?,
+                Target::Server => server::dev::run(project.root.clone(), addr(&project, host, port)?, lan).await?,
                 other => anyhow::bail!("forge dev serves the server or single-html target, not {}", other.as_str()),
             }
         }
@@ -516,14 +534,15 @@ async fn run(cli: Cli) -> Result<()> {
                 println!("{}", inspection.human());
             }
         }
-        Command::Start { root, port, host } => {
+        Command::Start { root, port, host, lan } => {
+            let host = every_interface(lan).or(host);
             let project = Project::load(&root, Target::Server, Mode::Prod)?;
             let addr = addr(&project, host, port)?;
             let app = App::load(project).await?;
             let workers = app.pool.len();
             let server = Server::new(false);
             server.set_app(app);
-            println!("forge start → http://{addr} ({workers} JS workers)");
+            println!("{} ({workers} JS workers)", server::lan::banner("forge start", addr, lan));
             server.serve(addr).await?;
         }
         #[cfg(feature = "pack")]
@@ -540,6 +559,7 @@ async fn run(cli: Cli) -> Result<()> {
             allow_private_network,
             watch,
             port,
+            lan,
         } => {
             let compress = match compress.as_str() {
                 "auto" => nextrs::config::Compress::Auto,
@@ -568,7 +588,8 @@ async fn run(cli: Cli) -> Result<()> {
             }
             if watch {
                 let port = port.or_else(|| std::env::var("PORT").ok()?.parse().ok()).unwrap_or(3000);
-                return nextrs::pack::watch(input, output, options, SocketAddr::from(([127, 0, 0, 1], port))).await;
+                let ip = if lan { [0, 0, 0, 0] } else { [127, 0, 0, 1] };
+                return nextrs::pack::watch(input, output, options, SocketAddr::from((ip, port)), lan).await;
             }
             let started = std::time::Instant::now();
             let s = nextrs::pack::run(&input, output.as_deref(), options).await?;
