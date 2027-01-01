@@ -641,7 +641,8 @@ async function checkGlass(page, audit) {
 
   const layout = section.getByRole("group", { name: "Layout" });
   const option = (name) => layout.getByRole("radio", { name, exact: true });
-  await layout.scrollIntoViewIfNeeded();
+  // Mid-screen, clear of the notifications earlier steps left at the bottom.
+  await layout.evaluate((element) => element.scrollIntoView({ block: "center" }));
   assert.ok((await layout.locator(".forge-ui-segment span").first().boundingBox()).height >= 44, "segments are 44px targets");
   const list = await center(layout.locator(".forge-ui-segment").first());
   const map = await center(layout.locator(".forge-ui-segment").last());
