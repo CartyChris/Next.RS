@@ -605,8 +605,11 @@ async function checkGlass(page, audit) {
   const center = async (locator) => {
     const box = await locator.boundingBox();
     const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-    const hit = await locator.evaluate((element, { x, y }) => element.contains(document.elementFromPoint(x, y)), point);
-    assert.ok(hit, `a press at ${point.x},${point.y} reaches ${locator}`);
+    const over = await locator.evaluate((element, { x, y }) => {
+      const top = document.elementFromPoint(x, y);
+      return element.contains(top) ? null : top?.outerHTML.slice(0, 160) ?? "nothing (off screen)";
+    }, point);
+    assert.equal(over, null, `a press at ${point.x},${point.y} reaches ${locator}`);
     return point;
   };
   // The section is taller than the 320px-wide viewport; scrolling it alone can leave the tabs off screen.
@@ -638,7 +641,8 @@ async function checkGlass(page, audit) {
 
   const layout = section.getByRole("group", { name: "Layout" });
   const option = (name) => layout.getByRole("radio", { name, exact: true });
-  await layout.scrollIntoViewIfNeeded();
+  // Mid-screen, clear of the notifications earlier steps left at the bottom.
+  await layout.evaluate((element) => element.scrollIntoView({ block: "center" }));
   assert.ok((await layout.locator(".forge-ui-segment span").first().boundingBox()).height >= 44, "segments are 44px targets");
   const list = await center(layout.locator(".forge-ui-segment").first());
   const map = await center(layout.locator(".forge-ui-segment").last());
