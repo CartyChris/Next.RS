@@ -1,0 +1,14 @@
+name: lab
+on: { push: { branches: ['lab/**'] } }
+permissions: { contents: read }
+jobs:
+  ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy: { fail-fast: false, matrix: { engine: [chromium, webkit] } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci --no-audit --no-fund --prefix examples/ui-showcase & (cd tests/browser && npm install --no-save --package-lock=false --no-audit --no-fund axe-core@4.14.0 && npx playwright install --with-deps ${{ matrix.engine }}) & wait
+      - run: unxz forge.xz && chmod +x forge && FORGE_UI_REQUIRE_AXE=1 FORGE_UI_BROWSER=${{ matrix.engine }} node tests/browser/forge-ui.mjs ./forge
