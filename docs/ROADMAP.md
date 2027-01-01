@@ -16,7 +16,7 @@ Tickets, roughly in priority order. Each is sized to be one focused change with 
 ## Runtime
 
 9. **V8 backend (cargo feature).** Same host-op interface and `server.js` protocol, backed by `deno_core`/`rusty_v8`, for JIT-speed SSR on JS-heavy pages. Keep QuickJS as the default for size and sandboxing.
-10. **Bytecode snapshot of the server bundle** so new and recycled workers start without re-parsing.
+10. **Bytecode snapshot of the server bundle** on disk, so the first worker starts without parsing too. (Done in memory: the bundle is compiled once per process, and all other and recycled workers load the bytecode.)
 11. **Request-scoped cache** (dedupe identical `fetch`/`cache()` calls within one render) and a **disk or Redis backend** for `forge:cache` and the page cache.
 12. **Structured logs and metrics.** JSON request logs, per-route latency histograms, worker recycle counters, a `/health/details` endpoint.
 13. **Process isolation mode.** Run JS workers in child processes (optionally under cgroups/seccomp) for multi-tenant hosting.
@@ -52,7 +52,7 @@ Tickets, roughly in priority order. Each is sized to be one focused change with 
 26. **`text/babel` with `data-type="module"`** in `forge pack` (compile, then bundle with the page's modules).
 27. **Brotli payloads** where `DecompressionStream("brotli")` is available, with deflate as the fallback (measure the gain on the examples first).
 28. **Font subsetting** for packed Google Fonts: keep only the `unicode-range` blocks the page's text needs.
-29. **`forge pack --serve` previews on phones**: bind to the LAN with a QR code in the terminal.
+29. ~~**Previews on phones**: bind to the LAN with a QR code in the terminal.~~ Done: `--lan` on `forge dev`, `forge start` and `forge pack --watch`.
 
 ## Done (this repository)
 

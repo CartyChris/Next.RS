@@ -486,9 +486,31 @@ fn compile(rt: &Runtime, name: &str, code: &str) -> Result<Vec<u8>, String> {
     })
 }
 
+/// The prelude and the server bundle, compiled once per [`Shared`] and loaded by every worker.
+pub(super) struct Bytecode {
+    host: Vec<u8>,
+    server: Vec<u8>,
+}
+
+/// The shared bytecode. The first worker parses; the others, and every worker rebuilt after a
+/// crash, only load. A failure is not remembered: the next worker reports its own.
+fn compiled(rt: &Runtime, shared: &Shared) -> Result<Arc<Bytecode>, String> {
+    let mut slot = lock(&shared.bytecode);
+    if let Some(bytecode) = &*slot {
+        return Ok(bytecode.clone());
+    }
+    let bytecode = Arc::new(Bytecode {
+        host: compile(rt, "forge:host", HOST_JS)?,
+        server: compile(rt, "forge:server", &shared.code)?,
+    });
+    *slot = Some(bytecode.clone());
+    Ok(bytecode)
+}
+
 /// Evaluate a compiled module; the promise settles when its top-level await does.
 fn load<'js>(ctx: &Ctx<'js>, bytes: &[u8]) -> Result<Promise<'js>, String> {
-    // SAFETY: the bytes come from `compile` on this runtime, just now.
+    // SAFETY: the bytes come from `compile` in this process (same engine build); they are
+    // private to `Shared` and never read from disk or app code.
     let m = unsafe { Module::load(ctx.clone(), bytes) }.map_err(|e| describe(ctx, e))?;
     m.eval().map(|(_, p)| p).map_err(|e| describe(ctx, e))
 }
@@ -511,11 +533,7 @@ impl Engine {
         rt.set_interrupt_handler(Some(Box::new(move || c.over())));
         let allow_eval = shared.policy.allow_eval;
         // Without eval the engine cannot parse: the prelude and bundle arrive as bytecode.
-        let compiled = if allow_eval {
-            None
-        } else {
-            Some((compile(&rt, "forge:host", HOST_JS)?, compile(&rt, "forge:server", &shared.code)?))
-        };
+        let compiled = if allow_eval { None } else { Some(compiled(&rt, &shared)?) };
         let ctx =
             if allow_eval { Context::full(&rt) } else { Context::custom::<NoEval>(&rt) }.map_err(|e| e.to_string())?;
         let (comp, comp_rx) = mpsc::unbounded_channel();
@@ -551,8 +569,8 @@ impl Engine {
             install(&ctx, &st).map_err(|e| describe(&ctx, e))?;
             match &compiled {
                 None => ctx.eval::<(), _>(HOST_JS).map_err(|e| describe(&ctx, e))?,
-                Some((host, _)) => {
-                    let p = load(&ctx, host)?;
+                Some(bytecode) => {
+                    let p = load(&ctx, &bytecode.host)?;
                     if let Some(Err(e)) = p.result::<Value>() {
                         return Err(describe(&ctx, e));
                     }
@@ -574,7 +592,7 @@ impl Engine {
             let p = match &compiled {
                 None => Module::evaluate(ctx.clone(), "forge:server", shared.code.as_bytes())
                     .map_err(|e| describe(&ctx, e))?,
-                Some((_, server)) => load(&ctx, server)?,
+                Some(bytecode) => load(&ctx, &bytecode.server)?,
             };
             Ok::<_, String>((hooks, Persistent::save(&ctx, p)))
         });

@@ -148,6 +148,7 @@ forge inspect dist/index.html --json
 forge inspect page.html --allow https://api.example.com/   # extra allowed prefixes (repeatable)
 forge check .                                 # routes, Rust/WASM, security scan, no output
 forge dev --target single-html                # serve the real single file, rebuilt on save
+forge dev --lan                               # open it on your phone: prints a QR code to scan
 ```
 
 Budgets in `forge.config.json` fail a single-html build that grows past either limit:

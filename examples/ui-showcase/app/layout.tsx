@@ -99,7 +99,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             <header className="relay-topbar">
               <Container size="wide" className="relay-topbar-inner">
                 <p className="relay-breadcrumb">
-                  Workspace <span aria-hidden="true">/</span>{" "}
+                  <span className="relay-breadcrumb-root">Workspace <span aria-hidden="true">/</span>{" "}</span>
                   <strong>{title}</strong>
                 </p>
                 <IconButton label="Search commands" size="sm" className="relay-search" onClick={palette.onOpen}>

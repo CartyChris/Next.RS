@@ -218,11 +218,12 @@ pub(crate) async fn next_change(rx: &mut tokio::sync::mpsc::Receiver<()>) -> boo
     true
 }
 
-pub async fn run(root: PathBuf, addr: SocketAddr) -> Result<()> {
+/// `qr`: print the network address as a QR code (`--lan`).
+pub async fn run(root: PathBuf, addr: SocketAddr, qr: bool) -> Result<()> {
     let root = root.canonicalize()?;
     let server = Server::new(true);
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    println!("forge dev → http://{}", listener.local_addr()?);
+    println!("{}", super::lan::banner("forge dev", listener.local_addr()?, qr));
     let inputs = Inputs::new(root.clone());
     rebuild(&server, &root, &inputs).await;
 

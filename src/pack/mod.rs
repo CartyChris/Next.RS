@@ -452,9 +452,10 @@ pub async fn watch(
     output: Option<PathBuf>,
     options: Options,
     addr: std::net::SocketAddr,
+    qr: bool,
 ) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    println!("forge pack --watch → http://{}", listener.local_addr()?);
+    println!("{}", crate::server::lan::banner("forge pack --watch", listener.local_addr()?, qr));
     watch_on(input, output, options, listener).await
 }
 

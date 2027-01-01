@@ -569,6 +569,82 @@ body {
   }
 }
 
+/* Phones: one row of navigation and one slim bar, so the page starts near the top. */
+@media (max-width: 40rem) {
+  .relay-sidebar {
+    flex-wrap: nowrap;
+    gap: 0.25rem;
+    padding: 0.25rem 0.5rem;
+  }
+
+  .relay-brand {
+    flex: none;
+    align-self: center;
+    justify-content: center;
+    gap: 0;
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    padding: 0;
+    /* The mark stays; the link keeps its name through aria-label. */
+    font-size: 0;
+  }
+
+  .relay-mark {
+    font-size: 1rem;
+  }
+
+  .relay .relay-nav {
+    display: grid;
+    flex: 1;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.25rem;
+    min-width: 0;
+  }
+
+  .relay .relay-nav a {
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.25rem;
+    min-height: 3rem;
+    padding: 0.3rem 0.125rem;
+    font-size: 0.75rem;
+    line-height: 1.15;
+    text-align: center;
+    overflow-wrap: normal;
+  }
+
+  .relay .relay-topbar-inner {
+    gap: 0.5rem;
+    min-height: 3.25rem;
+    padding-block: 0.25rem;
+  }
+
+  .relay-breadcrumb-root {
+    display: none;
+  }
+
+  .relay .forge-ui-field:has(.relay-theme-select) .forge-ui-field-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+    white-space: nowrap;
+  }
+}
+
+/* The smallest phones: the navigation and the page heading already name the page. */
+@media (max-width: 22rem) {
+  .relay-breadcrumb strong {
+    display: none;
+  }
+
+  .relay .relay-nav a {
+    font-size: 0.6875rem;
+    letter-spacing: -0.01em;
+  }
+}
+
 @media (max-width: 29rem) {
   .relay .forge-ui-field:has(.relay-theme-select) {
     display: grid;
@@ -649,6 +725,44 @@ body {
 .relay .relay-save { flex-shrink: 0; min-width: 4.25rem; }
 .relay-banner { padding-block-start: 1rem; }
 .relay-section { scroll-margin-block-start: 1rem; }
+
+/* Jump bar: the gallery's sections, one tap away while the page scrolls under it. */
+html:has(.relay-jump) { scroll-padding-block-start: 3.5rem; }
+.relay-jump {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 5;
+  display: flex;
+  gap: 0.25rem;
+  margin-inline: -0.25rem;
+  padding: 0.25rem;
+  border: 1px solid var(--forge-ui-edge);
+  border-radius: var(--forge-ui-radius-panel);
+  background: var(--forge-ui-surface-raised);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  box-shadow: var(--forge-ui-shadow);
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: none;
+}
+.relay-jump::-webkit-scrollbar { display: none; }
+.relay-jump a {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  min-height: 2.75rem;
+  padding-inline: 0.75rem;
+  border-radius: var(--forge-ui-radius);
+  color: var(--forge-ui-muted);
+  font-size: 0.875rem;
+  font-weight: 620;
+  text-decoration: none;
+}
+.relay-jump a[aria-current] { background: var(--forge-ui-accent-soft); color: var(--forge-ui-accent-text); }
+.relay-jump a:focus-visible { outline: 2px solid var(--forge-ui-focus); outline-offset: -2px; }
+@media (hover: hover) { .relay-jump a:not([aria-current]):hover { background: var(--forge-ui-subtle); } }
+@media (forced-colors: active) { .relay-jump a[aria-current] { outline: 2px solid Highlight; outline-offset: -2px; } }
 .relay-section:focus-visible { outline: 2px solid var(--forge-ui-focus); outline-offset: 3px; }
 
 /* Compare: the default look and the current one, side by side (stacked on phones). */

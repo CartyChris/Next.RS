@@ -102,6 +102,8 @@ pub type InvalidateHook = Box<dyn Fn(&str) + Send + Sync>;
 /// Everything a worker needs that outlives a single engine.
 pub struct Shared {
     pub code: Arc<str>,
+    /// `code` as engine bytecode, filled by the first worker that needs it.
+    bytecode: Mutex<Option<Arc<host::Bytecode>>>,
     pub limits: Limits,
     pub env: HashMap<String, String>,
     pub allow_fetch: Vec<String>,
@@ -128,6 +130,7 @@ impl Shared {
             #[cfg(feature = "fetch")]
             http: http_client(allow_fetch.clone()),
             code: code.into(),
+            bytecode: Mutex::new(None),
             limits,
             env,
             allow_fetch,
@@ -856,6 +859,30 @@ setInterval(() => {}, 1000);
             reply.body.collect().await;
         }
         assert_eq!(call(&pool, "idle").await, "idle", "a fresh engine answers");
+    }
+
+    #[tokio::test]
+    async fn workers_share_one_compiled_bundle() {
+        let shared = Arc::new(Shared::new(BUNDLE, raw_limits(), HashMap::new(), Vec::new(), false));
+        let pool = Pool::start(shared.clone(), 3).await.unwrap();
+        let first = lock(&shared.bytecode).clone().expect("compiled by the first worker");
+        if let Ok(reply) = pool.dispatch_on(Some(1), r#"{"kind":"panic"}"#.into(), None).await {
+            reply.body.collect().await;
+        }
+        for i in 0..3 {
+            let reply = pool.dispatch_on(Some(i), r#"{"kind":"idle"}"#.into(), None).await.unwrap();
+            assert_eq!(reply.body.collect().await, b"idle", "worker {i}");
+        }
+        let after = lock(&shared.bytecode).clone().unwrap();
+        assert!(Arc::ptr_eq(&first, &after), "the rebuilt worker did not parse again");
+    }
+
+    #[tokio::test]
+    async fn a_bundle_that_does_not_parse_reports_the_error() {
+        let shared = Arc::new(Shared::new("let = ;", raw_limits(), HashMap::new(), Vec::new(), false));
+        let e = Pool::start(shared.clone(), 2).await.err().expect("a syntax error").to_string();
+        assert!(e.contains("forge:server:1:5"), "{e}");
+        assert!(lock(&shared.bytecode).is_none());
     }
 
     #[tokio::test]

@@ -163,9 +163,9 @@ where
 
 /// `forge dev --target single-html`: the project's single-file build, uncompressed for
 /// fast rebuilds and readable code.
-pub async fn run_project(root: PathBuf, addr: SocketAddr) -> Result<()> {
+pub async fn run_project(root: PathBuf, addr: SocketAddr, qr: bool) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    println!("forge dev (single-html) → http://{}", listener.local_addr()?);
+    println!("{}", super::lan::banner("forge dev (single-html)", listener.local_addr()?, qr));
     run_project_on(root, listener).await
 }
 

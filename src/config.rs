@@ -353,6 +353,16 @@ pub enum Minify {
     Options(MinifyOptions),
 }
 
+impl Minify {
+    /// Is insignificant whitespace removed? (Stylesheets follow this; the other passes are JS only.)
+    pub fn whitespace(self) -> bool {
+        match self {
+            Minify::Bool(on) => on,
+            Minify::Options(o) => o.remove_whitespace,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct MinifyOptions {

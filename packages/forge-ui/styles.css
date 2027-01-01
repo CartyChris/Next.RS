@@ -1198,6 +1198,25 @@ textarea.forge-ui-control { min-height: 5.5rem; resize: vertical; }
   overflow-x: auto;
 }
 .forge-ui-table-wrap:focus-visible { outline: 2px solid var(--forge-ui-focus); outline-offset: 2px; }
+/* A table wider than its box fades at the edge that has more columns. Without overflow the scroll
+   timeline is inactive and nothing fades; browsers without scroll timelines keep a plain edge. */
+@property --forge-ui-fade-start { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --forge-ui-fade-end { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@keyframes forge-ui-scroll-fade {
+  from { --forge-ui-fade-start: 0px; --forge-ui-fade-end: 2.5rem; }
+  12%, 88% { --forge-ui-fade-start: 2.5rem; --forge-ui-fade-end: 2.5rem; }
+  to { --forge-ui-fade-start: 2.5rem; --forge-ui-fade-end: 0px; }
+}
+@supports (animation-timeline: scroll(self inline)) {
+  .forge-ui-table-wrap:not(:focus-visible) {
+    animation: forge-ui-scroll-fade linear both;
+    animation-timeline: scroll(self inline);
+    mask-image: linear-gradient(to right, transparent, #000 var(--forge-ui-fade-start), #000 calc(100% - var(--forge-ui-fade-end)), transparent);
+  }
+  .forge-ui-table-wrap:not(:focus-visible):dir(rtl) {
+    mask-image: linear-gradient(to left, transparent, #000 var(--forge-ui-fade-start), #000 calc(100% - var(--forge-ui-fade-end)), transparent);
+  }
+}
 .forge-ui-table { inline-size: 100%; border-collapse: collapse; font-size: var(--forge-ui-text-sm); }
 .forge-ui-table caption {
   padding: var(--forge-ui-space-3) var(--forge-ui-space-4);
